@@ -47,8 +47,18 @@ fn json_ok(msg: impl Into<String>) -> String {
         .unwrap_or_else(|_| r#"{"ok":true}"#.to_string())
 }
 
-/// Pure request handler routing REST APIs and static assets.
+/// Pure request handler routing REST APIs and static assets using the default custom preset dir.
 pub fn handle_request(method: &Method, path: &str, body: &str) -> (u16, &'static str, String) {
+    handle_request_with_dir(method, path, body, Path::new("configs/keymaps/custom"))
+}
+
+/// Request handler with an injectable custom preset directory (used by tests to avoid repo mutations).
+pub fn handle_request_with_dir(
+    method: &Method,
+    path: &str,
+    body: &str,
+    custom_dir: &Path,
+) -> (u16, &'static str, String) {
     match (method, path) {
         // Static HTML
         (Method::Get, "/") | (Method::Get, "/index.html") => {
@@ -57,7 +67,6 @@ pub fn handle_request(method: &Method, path: &str, body: &str) -> (u16, &'static
 
         // GET /api/presets
         (Method::Get, "/api/presets") => {
-            let custom_dir = Path::new("configs/keymaps/custom");
             let mut list = Vec::new();
             for id in &PRESET_IDS {
                 if let Ok(p) = load_preset(id, Some(custom_dir)) {
@@ -81,7 +90,6 @@ pub fn handle_request(method: &Method, path: &str, body: &str) -> (u16, &'static
             if let Err(e) = validate_preset_id(id) {
                 return (400, "application/json", json_error(e));
             }
-            let custom_dir = Path::new("configs/keymaps/custom");
             match load_preset(id, Some(custom_dir)) {
                 Ok(preset) => match serde_json::to_string(&preset) {
                     Ok(json) => (200, "application/json; charset=utf-8", json),
@@ -115,7 +123,6 @@ pub fn handle_request(method: &Method, path: &str, body: &str) -> (u16, &'static
                 if let Err(e) = validate_preset_id(&preset.id) {
                     return (400, "application/json", json_error(e));
                 }
-                let custom_dir = Path::new("configs/keymaps/custom");
                 match save_custom_preset(&preset, Some(custom_dir)) {
                     Ok(()) => (
                         200,
@@ -235,60 +242,102 @@ mod tests {
         assert!(json.contains("iphone"));
     }
 
+    struct TempDirGuard(std::path::PathBuf);
+    impl TempDirGuard {
+        fn new(tag: &str) -> Self {
+            let unique = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos();
+            let dir = std::env::temp_dir().join(format!(
+                "flktux-test-{}-{}-{}",
+                tag,
+                std::process::id(),
+                unique
+            ));
+            std::fs::create_dir_all(&dir).expect("create temp test dir");
+            Self(dir)
+        }
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
     #[test]
     fn test_handle_request_endpoints() {
+        let tmp = TempDirGuard::new("endpoints");
+
         // GET /
-        let (status, ctype, body) = handle_request(&Method::Get, "/", "");
+        let (status, ctype, body) = handle_request_with_dir(&Method::Get, "/", "", tmp.path());
         assert_eq!(status, 200);
         assert_eq!(ctype, "text/html; charset=utf-8");
         assert!(body.contains("Web Matrix Editor"));
 
         // GET /api/presets
-        let (status, ctype, body) = handle_request(&Method::Get, "/api/presets", "");
+        let (status, ctype, body) =
+            handle_request_with_dir(&Method::Get, "/api/presets", "", tmp.path());
         assert_eq!(status, 200);
         assert!(ctype.contains("application/json"));
         assert!(body.contains("google"));
         assert!(body.contains("iphone"));
 
         // GET /api/presets/google
-        let (status, ctype, body) = handle_request(&Method::Get, "/api/presets/google", "");
+        let (status, ctype, body) =
+            handle_request_with_dir(&Method::Get, "/api/presets/google", "", tmp.path());
         assert_eq!(status, 200);
         assert!(ctype.contains("application/json"));
         assert!(body.contains("\"id\":\"google\""));
 
         // GET /api/presets/nonexistent
-        let (status, _, _) = handle_request(&Method::Get, "/api/presets/nonexistent", "");
+        let (status, _, _) =
+            handle_request_with_dir(&Method::Get, "/api/presets/nonexistent", "", tmp.path());
         assert_eq!(status, 404);
 
         // GET /api/config
-        let (status, ctype, body) = handle_request(&Method::Get, "/api/config", "");
+        let (status, ctype, body) =
+            handle_request_with_dir(&Method::Get, "/api/config", "", tmp.path());
         assert_eq!(status, 200);
         assert!(ctype.contains("application/json"));
         assert!(body.contains("flick_threshold_px"));
 
         // POST /api/reload
-        let (status, _, body) = handle_request(&Method::Post, "/api/reload", "");
+        let (status, _, body) =
+            handle_request_with_dir(&Method::Post, "/api/reload", "", tmp.path());
         assert_eq!(status, 200);
         assert!(body.contains("ok"));
 
         // POST /api/save (invalid json)
-        let (status, _, body) = handle_request(&Method::Post, "/api/save", "invalid");
+        let (status, _, body) =
+            handle_request_with_dir(&Method::Post, "/api/save", "invalid", tmp.path());
         assert_eq!(status, 400);
         assert!(body.contains("error"));
 
-        // POST /api/save (valid preset json)
+        // POST /api/save (valid preset json) writes only to isolated temp dir
         let google_preset = load_preset("google", None).unwrap();
         let preset_json = serde_json::to_string(&google_preset).unwrap();
-        let (status, _, body) = handle_request(&Method::Post, "/api/save", &preset_json);
+        let (status, _, body) =
+            handle_request_with_dir(&Method::Post, "/api/save", &preset_json, tmp.path());
         assert_eq!(status, 200);
         assert!(body.contains("Saved preset google"));
+        assert!(tmp.path().join("google.json").is_file());
     }
 
     #[test]
     fn test_path_traversal_rejected() {
+        let tmp = TempDirGuard::new("traversal");
+
         // GET with path traversal
-        let (status, ctype, body) =
-            handle_request(&Method::Get, "/api/presets/../../etc/passwd", "");
+        let (status, ctype, body) = handle_request_with_dir(
+            &Method::Get,
+            "/api/presets/../../etc/passwd",
+            "",
+            tmp.path(),
+        );
         assert_eq!(status, 400);
         assert!(ctype.contains("application/json"));
         let parsed: serde_json::Value = serde_json::from_str(&body).expect("valid error JSON");
@@ -298,7 +347,8 @@ mod tests {
         let mut evil_preset = load_preset("google", None).unwrap();
         evil_preset.id = "../evil".to_string();
         let evil_json = serde_json::to_string(&evil_preset).unwrap();
-        let (status, ctype, body) = handle_request(&Method::Post, "/api/save", &evil_json);
+        let (status, ctype, body) =
+            handle_request_with_dir(&Method::Post, "/api/save", &evil_json, tmp.path());
         assert_eq!(status, 400);
         assert!(ctype.contains("application/json"));
         let parsed: serde_json::Value = serde_json::from_str(&body).expect("valid error JSON");

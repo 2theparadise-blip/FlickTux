@@ -1,0 +1,37 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  rust:
+    name: Rust tests & check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Run cargo check
+        run: cargo check --all-targets
+      - name: Run cargo test
+        run: cargo test
+      - name: Ensure tests do not dirty tracked files
+        run: git diff --exit-code
+
+  python-and-shell:
+    name: Python tests & shell syntax
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Check Python syntax
+        run: python3 -m compileall -q flktux tests
+      - name: Run Python unit tests
+        run: python3 -m unittest discover -s tests -v
+      - name: Check shell script syntax
+        run: bash -n install.sh bin/flktux setup_udev.sh scripts/build_arm64.sh scripts/install_service.sh
