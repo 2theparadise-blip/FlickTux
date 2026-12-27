@@ -139,6 +139,22 @@ cd FlickTux
 sudo bash install.sh
 ```
 
+> **`/dev/uinput` 権限について**: `install.sh` は `udev/99-flicktux.rules` の配置と `input` グループへの追加も自動で行います（単独で設定したい場合は `bash setup_udev.sh` を実行してください）。反映のため、初回インストール後に**一度ログアウト＆再ログイン**してください。
+
+### Rust ネイティブ版 (`flktux-rs`) のビルド＆常駐化（任意）
+`flktux emit` / `flktux run` / `flktux web` や systemd ユーザーサービスを利用する場合は、Rust バイナリをビルドしたうえで配置します。
+
+```bash
+# 1. Rust バイナリをビルド（GUI 版も含める場合は --features gui を付与）
+cargo build --release
+
+# 2. ランチャー連携先 (/opt/flicktux/bin/flktux-rs, /usr/local/bin/flktux-rs) へ配置
+sudo bash install.sh
+
+# 3. (任意) systemd ユーザーサービスとして自動起動登録
+bash scripts/install_service.sh
+```
+
 ---
 
 ## プロジェクト構成
@@ -147,7 +163,6 @@ sudo bash install.sh
 FlickTux/
 ├── bin/
 │   ├── flktux               # コマンド実行ファイル (トグル・CLIランチャー)
-│   ├── flktux-rs            # Rust ネイティブコアバイナリ
 │   └── flktux-settings      # 感度設定センター実行ファイル
 ├── flktux/
 │   ├── __init__.py
@@ -156,15 +171,20 @@ FlickTux/
 │   ├── layouts.py           # 5大レイアウト定義 (Google/Galaxy/iPhone/ガラケー/10キー)
 │   ├── numpad_listener.py   # 物理テンキー (Xlib) ハードウェア連動リスナー
 │   ├── settings_gui.py      # GTK3 感度設定センター & 試し書きキャンバス
+│   ├── tablet.py            # マルチベンダー液タブ・ペンタブ管理
 │   ├── ui.py                # フローティングキーボード本体 (GTK3 UI)
-│   ├── wacom.py             # xsetwacom / xinput 制御 & プロファイル管理
+│   ├── wacom.py             # xsetwacom 動的Area制御 & 統一設定管理
 │   └── xdo.py               # 常駐 xdotool パイプライン (低遅延 & 安全置換)
+├── src/                     # Rust ネイティブコア (evdev / uinput / Webエディタ / GTK UI)
 ├── configs/
-│   └── touchegg.conf        # Touchégg 2本指スワイプジェスチャー設定
+│   └── touchegg.conf        # Touchégg 3本指スワイプジェスチャー設定
 ├── desktop/
 │   ├── flktux.desktop       # アプリ一覧＆Plank Dock用ランチャー
 │   └── flktux-settings.desktop
-├── install.sh               # 自動インストーラー (F12キー登録、Dock登録、デスクトップクリーンアップ)
+├── scripts/
+│   └── install_service.sh   # systemd ユーザーサービス登録スクリプト
+├── setup_udev.sh            # /dev/uinput 権限用 udev ルール単体セットアップ
+├── install.sh               # 自動インストーラー (F12キー登録、udev設定、Touchégg設定)
 ├── README.md                # 本ドキュメント
 └── SPECIFICATION.md         # 詳細技術仕様書
 ```

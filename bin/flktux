@@ -60,12 +60,14 @@ case "${CMD}" in
         if has_rust_bin; then
             exec "${RUST_BIN}" "$@"
         else
+            shift
             export PYTHONPATH="${PKG_ROOT}${PYTHONPATH:+:${PYTHONPATH}}"
-            exec python3 -m flktux.ui
+            exec python3 -m flktux.ui "$@"
         fi
         ;;
     settings)
-        exec "${SCRIPT_DIR}/flktux-settings"
+        shift
+        exec "${SCRIPT_DIR}/flktux-settings" "$@"
         ;;
     -h|--help|help)
         if has_rust_bin; then

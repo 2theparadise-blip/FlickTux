@@ -360,7 +360,6 @@ FlickTux はコアバイナリとして Rust でビルドされた `bin/flktux-r
 ### 6.2 「1コード1機能（単一責任）」ツリー構造モジュール設計方針
 
 過度な巨大ファイル（モノリシック）の発生を防ぎ、可読性・テスト容易性・Rust移植性を最大化するため、各コンポーネントは **「1ディレクトリ＝1ドメイン」「1ファイル＝1機能（単一責任・1クラス）」** のツリー形式で構成する。
-（※承認済み実装プラン [`implementation_plan.md`](file:///Users/kogetu2019/.gemini/antigravity-ide/brain/ec6cbe72-9759-4af8-af97-bf7332700e58/implementation_plan.md) に完全準拠）
 
 ```text
 tools/FlickTux/
@@ -412,7 +411,8 @@ tools/FlickTux/
 
 - **ユーザー設定ファイル:**
   - `~/.config/flktux/config.json`: ウィンドウ位置 $(x, y)$、アクティブレイアウト、入力モード、トグル確定時間。
-  - `~/.config/flktux/wacom_settings.json`: 筆圧カーブ、閾値、手ブレ補正、16:9比率、タッチON/OFF。
+  - `~/.config/flktux/tablet_settings.json`: 筆圧カーブ、閾値、手ブレ補正、16:9比率、タッチON/OFF（旧 `wacom_settings.json` からの自動読み込み互換あり）。
+  - `~/.config/flktux/custom/<id>.json`: Web マトリックスエディタで保存したカスタムキー配列。
   - `~/.config/touchegg/touchegg.conf`: 3本指スワイプジェスチャー定義。
 
 ---

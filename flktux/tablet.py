@@ -14,65 +14,28 @@ from typing import Dict, Any, Optional, List
 
 try:
     from .device_scanner import scan_devices
-    from .wacom import apply_wacom_area, parse_pressure_curve
+    from .wacom import (
+        PRESSURE_CURVES,
+        PROFILES,
+        SETTINGS_DIR,
+        SETTINGS_FILE,
+        apply_wacom_area,
+        load_tablet_settings,
+        parse_pressure_curve,
+        save_tablet_settings,
+    )
 except (ImportError, ValueError):
     from flktux.device_scanner import scan_devices
-    from flktux.wacom import apply_wacom_area, parse_pressure_curve
-
-SETTINGS_DIR = os.path.expanduser("~/.config/flktux")
-SETTINGS_FILE = os.path.join(SETTINGS_DIR, "tablet_settings.json")
-
-# Preset Profiles
-PROFILES = {
-    "art": {
-        "name": "🎨 お絵描き・イラスト制作",
-        "description": "手ブレ補正ON、なめらか線画、筆圧柔らかめ、16:9正円比率維持、手のひら誤爆防止(タッチOFF)",
-        "pressure_curve": "5 20 80 100",  # 柔らかめ
-        "pressure_curve_level": 2,
-        "raw_sample": 6,                  # 手ブレ補正・スムージング
-        "suppress": 2,
-        "threshold": 12,                  # 軽いタッチ
-        "aspect_ratio_16_9": True,        # 正円を描けるArea比率
-        "touch_enabled": False,           # パームリジェクション (タッチOFF)
-        "pointer_speed": 1.2,
-        "scroll_distance": 30,
-    },
-    "fast": {
-        "name": "⚡ 超機敏・快速デスクトップ",
-        "description": "遅延ゼロ(RawSample 1)、最高速レスポンス、羽のように軽いクリック、トラックパッド高速モード",
-        "pressure_curve": "0 0 100 100",  # リニア
-        "pressure_curve_level": 3,
-        "raw_sample": 1,                  # 遅延ゼロ
-        "suppress": 0,
-        "threshold": 8,                   # 超高感度クリック
-        "aspect_ratio_16_9": False,       # 盤面全域を使う
-        "touch_enabled": True,            # 指タッチON
-        "pointer_speed": 1.8,
-        "scroll_distance": 25,
-    },
-    "standard": {
-        "name": "⚖️ 標準・バランス",
-        "description": "推奨標準バランス設定",
-        "pressure_curve": "0 0 100 100",
-        "pressure_curve_level": 3,
-        "raw_sample": 4,
-        "suppress": 2,
-        "threshold": 27,
-        "aspect_ratio_16_9": False,
-        "touch_enabled": True,
-        "pointer_speed": 1.4,
-        "scroll_distance": 30,
-    }
-}
-
-# Curve presets based on 5-level slider (1:非常柔らか 〜 5:硬め)
-PRESSURE_CURVES = {
-    1: "0 40 60 100",  # 非常に柔らかい
-    2: "5 20 80 100",  # やや柔らかい
-    3: "0 0 100 100",  # 標準 (リニア)
-    4: "20 0 100 80",  # やや硬め
-    5: "40 0 100 60",  # しっかり硬め
-}
+    from flktux.wacom import (
+        PRESSURE_CURVES,
+        PROFILES,
+        SETTINGS_DIR,
+        SETTINGS_FILE,
+        apply_wacom_area,
+        load_tablet_settings,
+        parse_pressure_curve,
+        save_tablet_settings,
+    )
 
 
 class TabletManager:
@@ -133,20 +96,12 @@ class TabletManager:
             pass
 
     def load_settings(self) -> Dict[str, Any]:
-        """設定ファイルからロード。なければ 'art' プロファイルを既定値とする"""
-        if os.path.exists(SETTINGS_FILE):
-            try:
-                with open(SETTINGS_FILE, "r", encoding="utf-8") as f:
-                    return json.load(f)
-            except Exception:
-                pass
-        return dict(PROFILES["art"])
+        """統一設定ファイル (tablet_settings.json / 旧 wacom_settings.json 互換) からロード"""
+        return load_tablet_settings()
 
     def save_settings(self, settings: Dict[str, Any]):
-        """現在の設定をファイルに保存"""
-        os.makedirs(SETTINGS_DIR, exist_ok=True)
-        with open(SETTINGS_FILE, "w", encoding="utf-8") as f:
-            json.dump(settings, f, ensure_ascii=False, indent=2)
+        """現在の設定を統一設定ファイル (tablet_settings.json) に保存"""
+        save_tablet_settings(settings)
 
     def _apply_wacom_pen(self, device_name: str, settings: Dict[str, Any]):
         """Wacom スタイラス・消しゴムへ筆圧・補正・動的 Area を適用"""

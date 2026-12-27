@@ -148,6 +148,9 @@ pub struct Config {
     /// Virtual keyboard size in px (cells are width/cols x height/rows).
     pub keyboard_width: f64,
     pub keyboard_height: f64,
+    /// Saved floating window position in px (< 0 means let the WM decide).
+    pub keyboard_x: f64,
+    pub keyboard_y: f64,
     /// Travel (in keyboard px) needed to count as a flick.
     pub flick_threshold_px: f64,
     pub flick_commit: FlickCommit,
@@ -168,6 +171,8 @@ impl Default for Config {
             mode: "kana".into(),
             keyboard_width: 600.0,
             keyboard_height: 480.0,
+            keyboard_x: -1.0,
+            keyboard_y: -1.0,
             flick_threshold_px: 18.0,
             flick_commit: FlickCommit::Threshold,
             toggle_timeout_ms: 500,

@@ -11,7 +11,8 @@ import subprocess
 from typing import Dict, Any, List, Optional, Tuple
 
 SETTINGS_DIR = os.path.expanduser("~/.config/flktux")
-SETTINGS_FILE = os.path.join(SETTINGS_DIR, "wacom_settings.json")
+SETTINGS_FILE = os.path.join(SETTINGS_DIR, "tablet_settings.json")
+LEGACY_WACOM_SETTINGS_FILE = os.path.join(SETTINGS_DIR, "wacom_settings.json")
 
 # Preset Profiles
 PROFILES = {
@@ -170,6 +171,39 @@ def apply_wacom_area(
     return True
 
 
+def load_tablet_settings(
+    settings_file: Optional[str] = None,
+    legacy_file: Optional[str] = None,
+) -> Dict[str, Any]:
+    """
+    統一設定ファイル (`tablet_settings.json`) からロードする。
+    未作成の場合は旧 `wacom_settings.json` へフォールバックし、それもなければ 'art' を返す。
+    """
+    primary = settings_file or SETTINGS_FILE
+    legacy = legacy_file or LEGACY_WACOM_SETTINGS_FILE
+    for path in (primary, legacy):
+        if path and os.path.exists(path):
+            try:
+                with open(path, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                if isinstance(data, dict):
+                    return data
+            except Exception:
+                pass
+    return dict(PROFILES["art"])
+
+
+def save_tablet_settings(cfg: Dict[str, Any], settings_file: Optional[str] = None):
+    """統一設定ファイル (`tablet_settings.json`) へ保存する"""
+    target = settings_file or SETTINGS_FILE
+    os.makedirs(os.path.dirname(target), exist_ok=True)
+    try:
+        with open(target, "w", encoding="utf-8") as f:
+            json.dump(cfg, f, ensure_ascii=False, indent=2)
+    except Exception as e:
+        print(f"[flktux.wacom] Failed to save settings: {e}")
+
+
 class WacomManager:
     """Wacom デバイスの検出と設定適用・永続化を管理"""
 
@@ -200,22 +234,11 @@ class WacomManager:
             pass
 
     def load_settings(self) -> Dict[str, Any]:
-        """設定ファイルからロード。なければ 'art' プロファイルを既定値とする"""
-        if os.path.exists(SETTINGS_FILE):
-            try:
-                with open(SETTINGS_FILE, "r", encoding="utf-8") as f:
-                    return json.load(f)
-            except Exception:
-                pass
-        return dict(PROFILES["art"])
+        """統一設定ファイル (tablet_settings.json / 旧 wacom_settings.json 互換) からロード"""
+        return load_tablet_settings()
 
     def save_settings(self, cfg: Dict[str, Any]):
-        os.makedirs(SETTINGS_DIR, exist_ok=True)
-        try:
-            with open(SETTINGS_FILE, "w", encoding="utf-8") as f:
-                json.dump(cfg, f, ensure_ascii=False, indent=2)
-        except Exception as e:
-            print(f"[flktux.wacom] Failed to save settings: {e}")
+        save_tablet_settings(cfg)
 
     def _apply_pen_device(self, device_name: str, cfg: Dict[str, Any]):
         """スタイラスおよび消しゴムに共通の筆圧・スムージング・Area 設定を適用"""
