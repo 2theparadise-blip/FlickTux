@@ -74,42 +74,99 @@ chmod a+r "${DESKTOP_APPS}/flktux.desktop" "${DESKTOP_APPS}/flktux-settings.desk
 
 # 6. Clean up desktop shortcuts (No icons on Desktop per user requirement)
 echo "[*] Ensuring no shortcuts on user Desktop..."
-TARGET_USERS=("${SUDO_USER:-}" "$(logname 2>/dev/null || true)" "gesenu")
+TARGET_USERS=("${SUDO_USER:-}" "$(logname 2>/dev/null || true)")
+BACKUP_SUFFIX="$(date +%Y%m%d%H%M%S)"
 for U in "${TARGET_USERS[@]}"; do
-    if [ -n "${U}" ] && [ -d "/home/${U}" ]; then
-        for D in "/home/${U}/デスクトップ" "/home/${U}/Desktop"; do
+    if [ -n "${U}" ] && [ "${U}" != "root" ]; then
+        USER_HOME="$(getent passwd "${U}" 2>/dev/null | cut -d: -f6 || true)"
+        [ -z "${USER_HOME}" ] && USER_HOME="/home/${U}"
+        [ ! -d "${USER_HOME}" ] && continue
+
+        for D in "${USER_HOME}/デスクトップ" "${USER_HOME}/Desktop"; do
             if [ -d "${D}" ]; then
                 rm -f "${D}/FlickTux.desktop" "${D}/ペンタブ感度設定.desktop" "${D}/flktux.desktop" "${D}/flktux-settings.desktop"
             fi
         done
-        # 7. Configure F12 Global Keybinding in Cinnamon
-        USER_UID=$(id -u "${U}" 2>/dev/null || echo 1000)
-        su - "${U}" -c "
-            export DBUS_SESSION_BUS_ADDRESS=\"unix:path=/run/user/${USER_UID}/bus\"
-            dconf write /org/cinnamon/desktop/keybindings/custom-list \"['custom0']\" 2>/dev/null || true
-            dconf write /org/cinnamon/desktop/keybindings/custom-keybindings/custom0/name \"'FlickTux Toggle'\" 2>/dev/null || true
-            dconf write /org/cinnamon/desktop/keybindings/custom-keybindings/custom0/command \"'/usr/local/bin/flktux toggle'\" 2>/dev/null || true
-            dconf write /org/cinnamon/desktop/keybindings/custom-keybindings/custom0/binding \"['F12']\" 2>/dev/null || true
-        " 2>/dev/null || true
 
-        # 8. Configure 3-Finger Swipe Gesture (Touchégg)
+        # 7. Configure F12 Global Keybinding in Cinnamon (preserve existing custom shortcuts)
+        USER_UID=$(id -u "${U}" 2>/dev/null || echo 1000)
+        if command -v dconf >/dev/null 2>&1; then
+            su - "${U}" -c "
+                export DBUS_SESSION_BUS_ADDRESS=\"unix:path=/run/user/${USER_UID}/bus\"
+                python3 - <<'PYEOF'
+import ast, subprocess, sys
+
+def dconf_read(path):
+    r = subprocess.run(['dconf', 'read', path], capture_output=True, text=True)
+    return r.stdout.strip() if r.returncode == 0 else ''
+
+def dconf_write(path, val):
+    subprocess.run(['dconf', 'write', path, val], check=False, stderr=subprocess.DEVNULL)
+
+base = '/org/cinnamon/desktop/keybindings'
+raw_list = dconf_read(f'{base}/custom-list')
+items = []
+if raw_list:
+    try:
+        parsed = ast.literal_eval(raw_list)
+        if isinstance(parsed, list):
+            items = [str(x) for x in parsed if isinstance(x, str)]
+    except Exception:
+        items = []
+
+# Reuse existing FlickTux entry if present, otherwise pick next free custom<N> slot
+slot = None
+for item in items:
+    cmd = dconf_read(f'{base}/custom-keybindings/{item}/command')
+    name = dconf_read(f'{base}/custom-keybindings/{item}/name')
+    if 'flktux toggle' in cmd or 'FlickTux Toggle' in name:
+        slot = item
+        break
+
+if slot is None:
+    idx = 0
+    while f'custom{idx}' in items:
+        idx += 1
+    slot = f'custom{idx}'
+    items.append(slot)
+
+formatted = '[' + ', '.join(repr(x) for x in items) + ']'
+dconf_write(f'{base}/custom-keybindings/{slot}/name', \"'FlickTux Toggle'\")
+dconf_write(f'{base}/custom-keybindings/{slot}/command', \"'/usr/local/bin/flktux toggle'\")
+dconf_write(f'{base}/custom-keybindings/{slot}/binding', \"['F12']\")
+dconf_write(f'{base}/custom-list', formatted)
+PYEOF
+            " 2>/dev/null || true
+        fi
+
+        # 8. Configure 3-Finger Swipe Gesture (Touchégg) with automatic backup
         echo "[*] Configuring 3-finger swipe gesture for user ${U}..."
-        USER_CONF="/home/${U}/.config/touchegg"
+        USER_CONF="${USER_HOME}/.config/touchegg"
         mkdir -p "${USER_CONF}"
         TSRC="${SCRIPT_DIR}/configs/touchegg.conf"
         [ ! -f "${TSRC}" ] && TSRC="${INSTALL_DIR}/configs/touchegg.conf"
         if [ -f "${TSRC}" ]; then
+            if [ -f "${USER_CONF}/touchegg.conf" ] && ! cmp -s "${TSRC}" "${USER_CONF}/touchegg.conf"; then
+                BACKUP_PATH="${USER_CONF}/touchegg.conf.bak.${BACKUP_SUFFIX}"
+                cp -p "${USER_CONF}/touchegg.conf" "${BACKUP_PATH}"
+                echo "    [i] Backed up existing user config to ${BACKUP_PATH}"
+            fi
             cp "${TSRC}" "${USER_CONF}/touchegg.conf"
-            chown -R "${U}:${U}" "${USER_CONF}"
+            chown "${U}:${U}" "${USER_CONF}" "${USER_CONF}/touchegg.conf"
             chmod 644 "${USER_CONF}/touchegg.conf"
+
             # Also deploy to /etc/touchegg/touchegg.conf as system fallback
             mkdir -p /etc/touchegg
+            if [ -f /etc/touchegg/touchegg.conf ] && ! cmp -s "${TSRC}" /etc/touchegg/touchegg.conf; then
+                cp -p /etc/touchegg/touchegg.conf "/etc/touchegg/touchegg.conf.bak.${BACKUP_SUFFIX}"
+                echo "    [i] Backed up existing system config to /etc/touchegg/touchegg.conf.bak.${BACKUP_SUFFIX}"
+            fi
             cp "${TSRC}" /etc/touchegg/touchegg.conf
             chmod 644 /etc/touchegg/touchegg.conf
         fi
 
         # Ensure Touchegg client autostart desktop entry for user session
-        USER_AUTOSTART="/home/${U}/.config/autostart"
+        USER_AUTOSTART="${USER_HOME}/.config/autostart"
         mkdir -p "${USER_AUTOSTART}"
         cat << 'EOF' > "${USER_AUTOSTART}/touchegg.desktop"
 [Desktop Entry]
@@ -121,7 +178,7 @@ Hidden=false
 NoDisplay=false
 X-GNOME-Autostart-enabled=true
 EOF
-        chown -R "${U}:${U}" "${USER_AUTOSTART}"
+        chown "${U}:${U}" "${USER_AUTOSTART}" "${USER_AUTOSTART}/touchegg.desktop"
         break
     fi
 done
