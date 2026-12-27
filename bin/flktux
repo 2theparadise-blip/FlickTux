@@ -12,34 +12,78 @@ PKG_ROOT="$(dirname "${SCRIPT_DIR}")"
 RUST_BIN="${SCRIPT_DIR}/flktux-rs"
 PID_FILE="${HOME}/.config/flktux/flktux.pid"
 
+has_rust_bin() {
+    [ -x "${RUST_BIN}" ] && file "${RUST_BIN}" 2>/dev/null | grep -q "ELF"
+}
+
+usage() {
+    cat <<EOF
+Usage: flktux [COMMAND] [OPTIONS]
+
+Commands:
+  toggle, -t, --toggle   Toggle floating keyboard (default)
+  ui                     Launch floating keyboard UI directly
+  settings               Open FlickTux & Wacom sensitivity settings GUI
+  -h, --help             Show this help message
+
+Rust native subcommands (require ${RUST_BIN}):
+  emit, dry, presets, devices, run, web
+EOF
+}
+
 CMD="${1:-toggle}"
 
-if [ "${CMD}" = "toggle" ] || [ "${CMD}" = "-t" ] || [ "${CMD}" = "--toggle" ]; then
-    # Check if UI or Rust core is already running (do NOT match launcher itself)
-    UI_PIDS=$(pgrep -f "flktux\.ui|flktux-rs" 2>/dev/null || true)
-    if [ -n "${UI_PIDS}" ]; then
-        pkill -f "flktux\.ui" 2>/dev/null || true
-        pkill -f "flktux-rs" 2>/dev/null || true
-        rm -f "${PID_FILE}" 2>/dev/null || true
-        exit 0
-    fi
+case "${CMD}" in
+    toggle|-t|--toggle)
+        # Check if UI or Rust core is already running (do NOT match launcher itself)
+        UI_PIDS=$(pgrep -f "flktux\.ui|flktux-rs" 2>/dev/null || true)
+        if [ -n "${UI_PIDS}" ]; then
+            pkill -f "flktux\.ui" 2>/dev/null || true
+            pkill -f "flktux-rs" 2>/dev/null || true
+            rm -f "${PID_FILE}" 2>/dev/null || true
+            exit 0
+        fi
 
-    # Launch UI asynchronously so caller (e.g. Touchegg gesture daemon) returns immediately
-    mkdir -p "$(dirname "${PID_FILE}")"
-    if [ -x "${RUST_BIN}" ] && file "${RUST_BIN}" 2>/dev/null | grep -q "ELF"; then
-        nohup "${RUST_BIN}" ui </dev/null >/dev/null 2>&1 &
-        disown || true
-    else
-        nohup python3 -c "import sys; sys.path.insert(0, '${PKG_ROOT}'); from flktux.ui import main; main()" </dev/null >/dev/null 2>&1 &
-        disown || true
-    fi
-    echo $! > "${PID_FILE}"
-    exit 0
-else
-    # Pass all other subcommands (emit, dry, presets, devices, run, web, --help) directly to Rust core
-    if [ -x "${RUST_BIN}" ] && file "${RUST_BIN}" 2>/dev/null | grep -q "ELF"; then
-        exec "${RUST_BIN}" "$@"
-    else
-        exec python3 "${SCRIPT_DIR}/flktux.py" "$@"
-    fi
-fi
+        # Launch UI asynchronously so caller (e.g. Touchegg gesture daemon) returns immediately
+        mkdir -p "$(dirname "${PID_FILE}")"
+        if has_rust_bin; then
+            nohup "${RUST_BIN}" ui </dev/null >/dev/null 2>&1 &
+            disown || true
+        else
+            nohup env PYTHONPATH="${PKG_ROOT}${PYTHONPATH:+:${PYTHONPATH}}" python3 -m flktux.ui </dev/null >/dev/null 2>&1 &
+            disown || true
+        fi
+        echo $! > "${PID_FILE}"
+        exit 0
+        ;;
+    ui)
+        if has_rust_bin; then
+            exec "${RUST_BIN}" "$@"
+        else
+            export PYTHONPATH="${PKG_ROOT}${PYTHONPATH:+:${PYTHONPATH}}"
+            exec python3 -m flktux.ui
+        fi
+        ;;
+    settings)
+        exec "${SCRIPT_DIR}/flktux-settings"
+        ;;
+    -h|--help|help)
+        if has_rust_bin; then
+            exec "${RUST_BIN}" --help
+        else
+            usage
+            exit 0
+        fi
+        ;;
+    *)
+        # Pass all other subcommands (emit, dry, presets, devices, run, web) directly to Rust core
+        if has_rust_bin; then
+            exec "${RUST_BIN}" "$@"
+        else
+            echo "flktux: subcommand '${CMD}' requires the Rust native binary (${RUST_BIN})." >&2
+            echo "Build it with 'cargo build --release' and install target/release/flktux to '${RUST_BIN}'." >&2
+            echo "Run 'flktux --help' for available commands." >&2
+            exit 1
+        fi
+        ;;
+esac
