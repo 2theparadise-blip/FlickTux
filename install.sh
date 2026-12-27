@@ -20,9 +20,28 @@ if [ "$(id -u)" -ne 0 ]; then
 fi
 
 # 1. Install dependencies
-echo "[*] Checking and installing system dependencies (including zinnia handwriting, xclip & touchegg)..."
-apt-get update -qq
-apt-get install -y -qq python3 python3-gi python3-gi-cairo python3-xlib gir1.2-gtk-3.0 xdotool xclip zinnia-utils tegaki-zinnia-japanese xserver-xorg-input-wacom xinput touchegg >/dev/null || true
+echo "[*] Checking and installing system dependencies..."
+REQUIRED_PKGS=(python3 python3-gi python3-gi-cairo python3-xlib gir1.2-gtk-3.0 xdotool xclip xinput)
+OPTIONAL_PKGS=(zinnia-utils tegaki-zinnia-japanese xserver-xorg-input-wacom touchegg)
+FAILED_OPTIONAL_PKGS=()
+
+if ! apt-get update -qq; then
+    echo "[!] Error: 'apt-get update' failed. Please check your network or apt sources and retry." >&2
+    exit 1
+fi
+if ! apt-get install -y -qq "${REQUIRED_PKGS[@]}"; then
+    echo "[!] Error: Failed to install required packages (${REQUIRED_PKGS[*]})." >&2
+    exit 1
+fi
+for pkg in "${OPTIONAL_PKGS[@]}"; do
+    if ! apt-get install -y -qq "${pkg}" >/dev/null 2>&1; then
+        FAILED_OPTIONAL_PKGS+=("${pkg}")
+    fi
+done
+if [ "${#FAILED_OPTIONAL_PKGS[@]}" -gt 0 ]; then
+    echo "[!] Warning: Optional packages could not be installed: ${FAILED_OPTIONAL_PKGS[*]}" >&2
+    echo "    Related optional features (handwriting / Wacom xsetwacom / Touchégg gestures) may require manual setup." >&2
+fi
 
 # 2. Deploy source to /opt/flicktux
 echo "[*] Copying files to ${INSTALL_DIR}..."
@@ -40,15 +59,15 @@ chmod -R a+rX "${INSTALL_DIR}"
 
 # 3. Install Icon to system paths (Standard Linux Mint / XDG icon theme hierarchy)
 echo "[*] Installing application icons (hicolor 16x16 to 512x512 & pixmaps)..."
-mkdir -p /usr/share/pixmaps
-if [ -d "${INSTALL_DIR}/assets/pixmaps" ]; then
-    cp -r "${INSTALL_DIR}/assets/pixmaps/"* /usr/share/pixmaps/
+mkdir -p /usr/share/pixmaps /usr/share/icons/hicolor
+if [ -d "${INSTALL_DIR}/assets/pixmaps" ] && compgen -G "${INSTALL_DIR}/assets/pixmaps/*" >/dev/null; then
+    cp -r "${INSTALL_DIR}/assets/pixmaps/." /usr/share/pixmaps/
 elif [ -f "${INSTALL_DIR}/assets/icon.png" ]; then
     cp "${INSTALL_DIR}/assets/icon.png" /usr/share/pixmaps/flicktux.png
 fi
 
-if [ -d "${INSTALL_DIR}/assets/icons/hicolor" ]; then
-    cp -r "${INSTALL_DIR}/assets/icons/hicolor/"* /usr/share/icons/hicolor/
+if [ -d "${INSTALL_DIR}/assets/icons/hicolor" ] && compgen -G "${INSTALL_DIR}/assets/icons/hicolor/*" >/dev/null; then
+    cp -r "${INSTALL_DIR}/assets/icons/hicolor/." /usr/share/icons/hicolor/
 elif [ -f "${INSTALL_DIR}/assets/icon.png" ]; then
     mkdir -p /usr/share/icons/hicolor/512x512/apps
     cp "${INSTALL_DIR}/assets/icon.png" /usr/share/icons/hicolor/512x512/apps/flicktux.png
