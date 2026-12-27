@@ -136,8 +136,26 @@ fn embedded(id: &str) -> Option<&'static str> {
 #[allow(dead_code)]
 const COMMON_JSON: &str = include_str!("../../configs/keymaps/common.json");
 
+/// Validate a preset ID to prevent path traversal and invalid filenames.
+/// Only ASCII alphanumerics, `_`, and `-` (1..=64 chars) are permitted.
+pub fn validate_preset_id(id: &str) -> Result<(), String> {
+    if id.is_empty() || id.len() > 64 {
+        return Err(format!("invalid preset id length: {id:?}"));
+    }
+    if !id
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    {
+        return Err(format!(
+            "invalid preset id {id:?}: only [A-Za-z0-9_-] characters are allowed"
+        ));
+    }
+    Ok(())
+}
+
 /// Load a preset. `custom_dir/<id>.json` overrides the embedded one.
 pub fn load_preset(id: &str, custom_dir: Option<&Path>) -> Result<Preset, String> {
+    validate_preset_id(id)?;
     if let Some(dir) = custom_dir {
         let p = dir.join(format!("{id}.json"));
         if p.is_file() {
@@ -156,6 +174,7 @@ pub fn load_common() -> Result<Common, String> {
 
 /// Save a custom preset to disk.
 pub fn save_custom_preset(preset: &Preset, custom_dir: Option<&Path>) -> Result<(), String> {
+    validate_preset_id(&preset.id)?;
     let dir = match custom_dir {
         Some(d) => d.to_path_buf(),
         None => std::path::PathBuf::from("configs/keymaps/custom"),
@@ -204,5 +223,31 @@ mod tests {
         assert_eq!(c.toggle_cycles["あ"], ["あ", "い", "う", "え", "お"]);
         assert_eq!(c.dakuten_map["は"], "ば");
         assert_eq!(c.dakuten_map["ぼ"], "ぽ");
+    }
+
+    #[test]
+    fn preset_id_validation_rejects_traversal() {
+        assert!(validate_preset_id("google").is_ok());
+        assert!(validate_preset_id("push_phone").is_ok());
+        assert!(validate_preset_id("my-custom-01").is_ok());
+
+        for bad in [
+            "",
+            "..",
+            "../config",
+            "../../etc/passwd",
+            "sub/preset",
+            "sub\\preset",
+            "google.json",
+            "bad id",
+            &"a".repeat(65),
+        ] {
+            assert!(validate_preset_id(bad).is_err(), "expected error for {bad:?}");
+            assert!(load_preset(bad, Some(Path::new("configs/keymaps/custom"))).is_err());
+
+            let mut p = load_preset("google", None).unwrap();
+            p.id = bad.to_string();
+            assert!(save_custom_preset(&p, Some(Path::new("/tmp/flktux-test-unused"))).is_err());
+        }
     }
 }

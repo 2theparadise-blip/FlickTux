@@ -43,8 +43,8 @@ enum Cmd {
         /// Port to bind (default: 8080)
         #[arg(long, default_value_t = 8080)]
         port: u16,
-        /// Host to bind (default: "0.0.0.0")
-        #[arg(long, default_value = "0.0.0.0")]
+        /// Host to bind (default: "127.0.0.1"; pass "0.0.0.0" to expose on LAN)
+        #[arg(long, default_value = "127.0.0.1")]
         bind: String,
     },
     /// Inject keystrokes through a virtual keyboard (/dev/uinput)
@@ -115,7 +115,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         Cmd::Toggle { web, port } => toggle(web, port),
         Cmd::Ui { web, port } => {
             if web {
-                server::web_editor::spawn_server(format!("0.0.0.0:{port}"));
+                server::web_editor::spawn_server(format!("127.0.0.1:{port}"));
             }
             ui::floating_window::launch_ui()
         }
@@ -141,7 +141,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         Cmd::Devices => list_devices(),
         Cmd::Run { device, layout, mode, config, web, port } => {
             if web {
-                server::web_editor::spawn_server(format!("0.0.0.0:{port}"));
+                server::web_editor::spawn_server(format!("127.0.0.1:{port}"));
             }
             run_engine(device, layout, mode, config)
         }
@@ -192,7 +192,7 @@ fn toggle(web: bool, port: u16) -> Result<(), Box<dyn std::error::Error>> {
     let _ = std::fs::write(&pid_path, my_pid.to_string());
 
     if web {
-        server::web_editor::spawn_server(format!("0.0.0.0:{port}"));
+        server::web_editor::spawn_server(format!("127.0.0.1:{port}"));
     }
 
     struct PidGuard(PathBuf);

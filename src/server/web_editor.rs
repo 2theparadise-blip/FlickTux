@@ -2,6 +2,7 @@
 //! Uses tiny_http for an ultra-lightweight (~0.5MB footprint) HTTP server
 //! serving the single-page HTML ver. 0.09 matrix editor and REST APIs.
 
+use std::io::Read;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -11,9 +12,12 @@ use serde::Serialize;
 use tiny_http::{Header, Method, Response, Server, StatusCode};
 
 use crate::core::config::Config;
-use crate::core::keymap::{load_preset, save_custom_preset, Preset, PRESET_IDS};
+use crate::core::keymap::{
+    load_preset, save_custom_preset, validate_preset_id, Preset, PRESET_IDS,
+};
 
 pub const INDEX_HTML: &str = include_str!("../../web/index.html");
+const MAX_BODY_BYTES: u64 = 1024 * 1024; // 1 MiB limit for preset uploads
 
 #[derive(Serialize)]
 pub struct PresetSummary {
@@ -31,6 +35,16 @@ pub struct ApiResponse<T: Serialize> {
     pub data: Option<T>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+}
+
+fn json_error(msg: impl Into<String>) -> String {
+    serde_json::to_string(&serde_json::json!({ "error": msg.into() }))
+        .unwrap_or_else(|_| r#"{"error":"internal serialization error"}"#.to_string())
+}
+
+fn json_ok(msg: impl Into<String>) -> String {
+    serde_json::to_string(&serde_json::json!({ "ok": true, "message": msg.into() }))
+        .unwrap_or_else(|_| r#"{"ok":true}"#.to_string())
 }
 
 /// Pure request handler routing REST APIs and static assets.
@@ -57,20 +71,23 @@ pub fn handle_request(method: &Method, path: &str, body: &str) -> (u16, &'static
             }
             match serde_json::to_string(&list) {
                 Ok(json) => (200, "application/json; charset=utf-8", json),
-                Err(e) => (500, "application/json", format!(r#"{{"error":"{e}"}}"#)),
+                Err(e) => (500, "application/json", json_error(e.to_string())),
             }
         }
 
         // GET /api/presets/:id
         (Method::Get, p) if p.starts_with("/api/presets/") => {
             let id = p.trim_start_matches("/api/presets/");
+            if let Err(e) = validate_preset_id(id) {
+                return (400, "application/json", json_error(e));
+            }
             let custom_dir = Path::new("configs/keymaps/custom");
             match load_preset(id, Some(custom_dir)) {
                 Ok(preset) => match serde_json::to_string(&preset) {
                     Ok(json) => (200, "application/json; charset=utf-8", json),
-                    Err(e) => (500, "application/json", format!(r#"{{"error":"{e}"}}"#)),
+                    Err(e) => (500, "application/json", json_error(e.to_string())),
                 },
-                Err(e) => (404, "application/json", format!(r#"{{"error":"{e}"}}"#)),
+                Err(e) => (404, "application/json", json_error(e)),
             }
         }
 
@@ -79,7 +96,7 @@ pub fn handle_request(method: &Method, path: &str, body: &str) -> (u16, &'static
             let cfg = Config::load_default();
             match serde_json::to_string(&cfg) {
                 Ok(json) => (200, "application/json; charset=utf-8", json),
-                Err(e) => (500, "application/json", format!(r#"{{"error":"{e}"}}"#)),
+                Err(e) => (500, "application/json", json_error(e.to_string())),
             }
         }
 
@@ -88,27 +105,30 @@ pub fn handle_request(method: &Method, path: &str, body: &str) -> (u16, &'static
             let devs = crate::input::device_scanner::scan_devices().unwrap_or_default();
             match serde_json::to_string(&devs) {
                 Ok(json) => (200, "application/json; charset=utf-8", json),
-                Err(e) => (500, "application/json", format!(r#"{{"error":"{e}"}}"#)),
+                Err(e) => (500, "application/json", json_error(e.to_string())),
             }
         }
 
         // POST /api/save
         (Method::Post, "/api/save") => match serde_json::from_str::<Preset>(body) {
             Ok(preset) => {
+                if let Err(e) = validate_preset_id(&preset.id) {
+                    return (400, "application/json", json_error(e));
+                }
                 let custom_dir = Path::new("configs/keymaps/custom");
                 match save_custom_preset(&preset, Some(custom_dir)) {
                     Ok(()) => (
                         200,
                         "application/json",
-                        format!(r#"{{"ok":true,"message":"Saved preset {}"}}"#, preset.id),
+                        json_ok(format!("Saved preset {}", preset.id)),
                     ),
-                    Err(e) => (500, "application/json", format!(r#"{{"error":"{e}"}}"#)),
+                    Err(e) => (500, "application/json", json_error(e)),
                 }
             }
             Err(e) => (
                 400,
                 "application/json",
-                format!(r#"{{"error":"Invalid preset JSON: {e}"}}"#),
+                json_error(format!("Invalid preset JSON: {e}")),
             ),
         },
 
@@ -116,7 +136,7 @@ pub fn handle_request(method: &Method, path: &str, body: &str) -> (u16, &'static
         (Method::Post, "/api/reload") => (
             200,
             "application/json",
-            r#"{"ok":true,"message":"Reload triggered"}"#.to_string(),
+            json_ok("Reload triggered"),
         ),
 
         // Not Found
@@ -139,29 +159,32 @@ pub fn run_server(addr: &str) -> Result<(), Box<dyn std::error::Error>> {
         let url = request.url().to_string();
         let method = request.method().clone();
 
-        // Handle CORS preflight
-        if method == Method::Options {
-            let resp = Response::empty(StatusCode(204))
-                .with_header(header("Access-Control-Allow-Origin", "*"))
-                .with_header(header("Access-Control-Allow-Methods", "GET, POST, OPTIONS"))
-                .with_header(header("Access-Control-Allow-Headers", "Content-Type"));
-            let _ = request.respond(resp);
-            continue;
-        }
-
         let path = url.split('?').next().unwrap_or("/");
 
         let mut body = String::new();
         if method == Method::Post || method == Method::Put {
-            let _ = request.as_reader().read_to_string(&mut body);
+            let mut limited = request.as_reader().take(MAX_BODY_BYTES + 1);
+            if limited.read_to_string(&mut body).is_err() {
+                let resp = Response::from_string(json_error("Invalid UTF-8 request body"))
+                    .with_status_code(StatusCode(400))
+                    .with_header(header("Content-Type", "application/json"));
+                let _ = request.respond(resp);
+                continue;
+            }
+            if body.len() as u64 > MAX_BODY_BYTES {
+                let resp = Response::from_string(json_error("Request body too large"))
+                    .with_status_code(StatusCode(413))
+                    .with_header(header("Content-Type", "application/json"));
+                let _ = request.respond(resp);
+                continue;
+            }
         }
 
         let (status, content_type, response_body) = handle_request(&method, path, &body);
 
         let response = Response::from_string(response_body)
             .with_status_code(StatusCode(status))
-            .with_header(header("Content-Type", content_type))
-            .with_header(header("Access-Control-Allow-Origin", "*"));
+            .with_header(header("Content-Type", content_type));
 
         let _ = request.respond(response);
     }
@@ -259,5 +282,26 @@ mod tests {
         let (status, _, body) = handle_request(&Method::Post, "/api/save", &preset_json);
         assert_eq!(status, 200);
         assert!(body.contains("Saved preset google"));
+    }
+
+    #[test]
+    fn test_path_traversal_rejected() {
+        // GET with path traversal
+        let (status, ctype, body) =
+            handle_request(&Method::Get, "/api/presets/../../etc/passwd", "");
+        assert_eq!(status, 400);
+        assert!(ctype.contains("application/json"));
+        let parsed: serde_json::Value = serde_json::from_str(&body).expect("valid error JSON");
+        assert!(parsed.get("error").is_some());
+
+        // POST /api/save with path traversal preset ID
+        let mut evil_preset = load_preset("google", None).unwrap();
+        evil_preset.id = "../evil".to_string();
+        let evil_json = serde_json::to_string(&evil_preset).unwrap();
+        let (status, ctype, body) = handle_request(&Method::Post, "/api/save", &evil_json);
+        assert_eq!(status, 400);
+        assert!(ctype.contains("application/json"));
+        let parsed: serde_json::Value = serde_json::from_str(&body).expect("valid error JSON");
+        assert!(parsed.get("error").is_some());
     }
 }
