@@ -76,11 +76,18 @@ chmod a+r "${DESKTOP_APPS}/flktux.desktop" "${DESKTOP_APPS}/flktux-settings.desk
 echo "[*] Ensuring no shortcuts on user Desktop..."
 TARGET_USERS=("${SUDO_USER:-}" "$(logname 2>/dev/null || true)")
 BACKUP_SUFFIX="$(date +%Y%m%d%H%M%S)"
+CONFIGURED_USER=""
+TSRC="${SCRIPT_DIR}/configs/touchegg.conf"
+[ ! -f "${TSRC}" ] && TSRC="${INSTALL_DIR}/configs/touchegg.conf"
+
 for U in "${TARGET_USERS[@]}"; do
     if [ -n "${U}" ] && [ "${U}" != "root" ]; then
         USER_HOME="$(getent passwd "${U}" 2>/dev/null | cut -d: -f6 || true)"
         [ -z "${USER_HOME}" ] && USER_HOME="/home/${U}"
         [ ! -d "${USER_HOME}" ] && continue
+
+        USER_UID="$(id -u "${U}" 2>/dev/null || echo 1000)"
+        USER_GROUP="$(id -gn "${U}" 2>/dev/null || echo "${U}")"
 
         for D in "${USER_HOME}/デスクトップ" "${USER_HOME}/Desktop"; do
             if [ -d "${D}" ]; then
@@ -89,7 +96,6 @@ for U in "${TARGET_USERS[@]}"; do
         done
 
         # 7. Configure F12 Global Keybinding in Cinnamon (preserve existing custom shortcuts)
-        USER_UID=$(id -u "${U}" 2>/dev/null || echo 1000)
         if command -v dconf >/dev/null 2>&1; then
             su - "${U}" -c "
                 export DBUS_SESSION_BUS_ADDRESS=\"unix:path=/run/user/${USER_UID}/bus\"
@@ -139,12 +145,15 @@ PYEOF
             " 2>/dev/null || true
         fi
 
+        # Ensure ~/.config exists with user ownership before creating subdirectories
+        if [ ! -d "${USER_HOME}/.config" ]; then
+            install -d -o "${U}" -g "${USER_GROUP}" "${USER_HOME}/.config"
+        fi
+
         # 8. Configure 3-Finger Swipe Gesture (Touchégg) with automatic backup
         echo "[*] Configuring 3-finger swipe gesture for user ${U}..."
         USER_CONF="${USER_HOME}/.config/touchegg"
-        mkdir -p "${USER_CONF}"
-        TSRC="${SCRIPT_DIR}/configs/touchegg.conf"
-        [ ! -f "${TSRC}" ] && TSRC="${INSTALL_DIR}/configs/touchegg.conf"
+        install -d -o "${U}" -g "${USER_GROUP}" "${USER_CONF}"
         if [ -f "${TSRC}" ]; then
             if [ -f "${USER_CONF}/touchegg.conf" ] && ! cmp -s "${TSRC}" "${USER_CONF}/touchegg.conf"; then
                 BACKUP_PATH="${USER_CONF}/touchegg.conf.bak.${BACKUP_SUFFIX}"
@@ -152,22 +161,13 @@ PYEOF
                 echo "    [i] Backed up existing user config to ${BACKUP_PATH}"
             fi
             cp "${TSRC}" "${USER_CONF}/touchegg.conf"
-            chown "${U}:${U}" "${USER_CONF}" "${USER_CONF}/touchegg.conf"
+            chown "${U}:${USER_GROUP}" "${USER_CONF}/touchegg.conf"
             chmod 644 "${USER_CONF}/touchegg.conf"
-
-            # Also deploy to /etc/touchegg/touchegg.conf as system fallback
-            mkdir -p /etc/touchegg
-            if [ -f /etc/touchegg/touchegg.conf ] && ! cmp -s "${TSRC}" /etc/touchegg/touchegg.conf; then
-                cp -p /etc/touchegg/touchegg.conf "/etc/touchegg/touchegg.conf.bak.${BACKUP_SUFFIX}"
-                echo "    [i] Backed up existing system config to /etc/touchegg/touchegg.conf.bak.${BACKUP_SUFFIX}"
-            fi
-            cp "${TSRC}" /etc/touchegg/touchegg.conf
-            chmod 644 /etc/touchegg/touchegg.conf
         fi
 
         # Ensure Touchegg client autostart desktop entry for user session
         USER_AUTOSTART="${USER_HOME}/.config/autostart"
-        mkdir -p "${USER_AUTOSTART}"
+        install -d -o "${U}" -g "${USER_GROUP}" "${USER_AUTOSTART}"
         cat << 'EOF' > "${USER_AUTOSTART}/touchegg.desktop"
 [Desktop Entry]
 Type=Application
@@ -178,10 +178,27 @@ Hidden=false
 NoDisplay=false
 X-GNOME-Autostart-enabled=true
 EOF
-        chown "${U}:${U}" "${USER_AUTOSTART}" "${USER_AUTOSTART}/touchegg.desktop"
+        chown "${U}:${USER_GROUP}" "${USER_AUTOSTART}/touchegg.desktop"
+        CONFIGURED_USER="${U}"
         break
     fi
 done
+
+# Deploy system fallback Touchégg config even if no non-root desktop user was detected
+if [ -f "${TSRC}" ]; then
+    mkdir -p /etc/touchegg
+    if [ -f /etc/touchegg/touchegg.conf ] && ! cmp -s "${TSRC}" /etc/touchegg/touchegg.conf; then
+        cp -p /etc/touchegg/touchegg.conf "/etc/touchegg/touchegg.conf.bak.${BACKUP_SUFFIX}"
+        echo "    [i] Backed up existing system config to /etc/touchegg/touchegg.conf.bak.${BACKUP_SUFFIX}"
+    fi
+    cp "${TSRC}" /etc/touchegg/touchegg.conf
+    chmod 644 /etc/touchegg/touchegg.conf
+fi
+
+if [ -z "${CONFIGURED_USER}" ]; then
+    echo "[!] Warning: No non-root target user detected; skipped per-user F12 keybinding and Touchégg user setup."
+    echo "    Run via 'sudo bash install.sh' from your desktop user account to configure them automatically."
+fi
 
 # Restart Touchégg daemon
 if command -v systemctl >/dev/null 2>&1; then
