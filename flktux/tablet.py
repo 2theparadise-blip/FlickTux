@@ -14,8 +14,10 @@ from typing import Dict, Any, Optional, List
 
 try:
     from .device_scanner import scan_devices
+    from .wacom import apply_wacom_area, parse_pressure_curve
 except (ImportError, ValueError):
     from flktux.device_scanner import scan_devices
+    from flktux.wacom import apply_wacom_area, parse_pressure_curve
 
 SETTINGS_DIR = os.path.expanduser("~/.config/flktux")
 SETTINGS_FILE = os.path.join(SETTINGS_DIR, "tablet_settings.json")
@@ -79,6 +81,7 @@ class TabletManager:
     def __init__(self):
         self.device_name: Optional[str] = None
         self.stylus_name: Optional[str] = None
+        self.eraser_name: Optional[str] = None
         self.touch_name: Optional[str] = None
         self.vendor: str = "auto"
         self.is_wacom: bool = False
@@ -121,6 +124,9 @@ class TabletManager:
                 if "type: STYLUS" in line:
                     self.stylus_name = line.split("\tid:")[0].strip()
                     self.is_wacom = True
+                elif "type: ERASER" in line:
+                    self.eraser_name = line.split("\tid:")[0].strip()
+                    self.is_wacom = True
                 elif "type: TOUCH" in line:
                     self.touch_name = line.split("\tid:")[0].strip()
         except Exception:
@@ -142,6 +148,30 @@ class TabletManager:
         with open(SETTINGS_FILE, "w", encoding="utf-8") as f:
             json.dump(settings, f, ensure_ascii=False, indent=2)
 
+    def _apply_wacom_pen(self, device_name: str, settings: Dict[str, Any]):
+        """Wacom スタイラス・消しゴムへ筆圧・補正・動的 Area を適用"""
+        curve_args = parse_pressure_curve(settings.get("pressure_curve", "0 0 100 100"))
+        subprocess.run(
+            ["xsetwacom", "set", device_name, "PressureCurve", *curve_args],
+            check=False
+        )
+        raw_sample = settings.get("raw_sample", 4)
+        subprocess.run(
+            ["xsetwacom", "set", device_name, "RawSample", str(raw_sample)],
+            check=False
+        )
+        suppress = settings.get("suppress", 2)
+        subprocess.run(
+            ["xsetwacom", "set", device_name, "Suppress", str(suppress)],
+            check=False
+        )
+        threshold = settings.get("threshold", 12)
+        subprocess.run(
+            ["xsetwacom", "set", device_name, "Threshold", str(threshold)],
+            check=False
+        )
+        apply_wacom_area(device_name, bool(settings.get("aspect_ratio_16_9", False)))
+
     def apply_settings(self, settings: Dict[str, Any]) -> bool:
         """設定をOS / デバイスドライバに反映"""
         success = True
@@ -149,29 +179,27 @@ class TabletManager:
         # 1. Wacom デバイスの場合 (xsetwacom)
         if self.is_wacom and self.stylus_name:
             try:
-                # 筆圧カーブ
-                curve = settings.get("pressure_curve", "0 0 100 100")
-                subprocess.run(
-                    ["xsetwacom", "set", self.stylus_name, "PressureCurve", *curve.split()],
-                    check=False
-                )
-                # スムージング (手ブレ補正)
-                raw_sample = settings.get("raw_sample", 4)
-                subprocess.run(
-                    ["xsetwacom", "set", self.stylus_name, "RawSample", str(raw_sample)],
-                    check=False
-                )
-                # クリック閾値
-                threshold = settings.get("threshold", 12)
-                subprocess.run(
-                    ["xsetwacom", "set", self.stylus_name, "Threshold", str(threshold)],
-                    check=False
-                )
-                # タッチ機能 (パームリジェクション)
+                self._apply_wacom_pen(self.stylus_name, settings)
+                if self.eraser_name:
+                    self._apply_wacom_pen(self.eraser_name, settings)
+
+                # タッチ機能 (パームリジェクション・スクロール・ポインタ速度)
                 if self.touch_name:
                     touch_on = "on" if settings.get("touch_enabled", True) else "off"
+                    scroll_dist = str(settings.get("scroll_distance", 30))
                     subprocess.run(
                         ["xsetwacom", "set", self.touch_name, "Touch", touch_on],
+                        check=False
+                    )
+                    subprocess.run(
+                        ["xsetwacom", "set", self.touch_name, "ScrollDistance", scroll_dist],
+                        check=False
+                    )
+                    speed = float(settings.get("pointer_speed", 1.4))
+                    s_str = f"{speed:.2f}"
+                    matrix = [s_str, "0", "0", "0", s_str, "0", "0", "0", "1"]
+                    subprocess.run(
+                        ["xinput", "set-prop", self.touch_name, "Coordinate Transformation Matrix"] + matrix,
                         check=False
                     )
             except Exception:

@@ -8,7 +8,7 @@ Supports Bamboo CTH-470 and all xsetwacom compatible graphic tablets.
 import os
 import json
 import subprocess
-from typing import Dict, Any, Optional
+from typing import Dict, Any, List, Optional, Tuple
 
 SETTINGS_DIR = os.path.expanduser("~/.config/flktux")
 SETTINGS_FILE = os.path.join(SETTINGS_DIR, "wacom_settings.json")
@@ -23,7 +23,7 @@ PROFILES = {
         "raw_sample": 6,                  # 手ブレ補正・スムージング
         "suppress": 2,
         "threshold": 12,                  # 軽いタッチ
-        "aspect_ratio_16_9": True,        # 正円を描けるArea比率 (0 0 14720 8280)
+        "aspect_ratio_16_9": True,        # デバイスのネイティブ座標から16:9正円Areaを動的算出
         "touch_enabled": False,           # パームリジェクション (タッチOFF)
         "pointer_speed": 1.2,
         "scroll_distance": 30,
@@ -64,6 +64,110 @@ PRESSURE_CURVES = {
     4: "20 0 100 80",  # やや硬め
     5: "40 0 100 60",  # しっかり硬め
 }
+
+DEFAULT_PRESSURE_CURVE = ["0", "0", "100", "100"]
+
+
+def parse_pressure_curve(curve: Any) -> List[str]:
+    """筆圧カーブ設定を xsetwacom 用の4要素引数リストへ安全に正規化する"""
+    if isinstance(curve, (list, tuple)):
+        tokens = [str(v).strip() for v in curve]
+    elif isinstance(curve, str):
+        tokens = curve.split()
+    else:
+        return list(DEFAULT_PRESSURE_CURVE)
+
+    if len(tokens) != 4:
+        return list(DEFAULT_PRESSURE_CURVE)
+
+    try:
+        vals = [int(t) for t in tokens]
+    except ValueError:
+        return list(DEFAULT_PRESSURE_CURVE)
+
+    if any(v < 0 or v > 100 for v in vals):
+        return list(DEFAULT_PRESSURE_CURVE)
+    return [str(v) for v in vals]
+
+
+def parse_area(output: str) -> Optional[Tuple[int, int, int, int]]:
+    """`xsetwacom get <dev> Area` の出力 (`x0 y0 x1 y1`) をタプルへ変換する"""
+    parts = output.strip().split()
+    if len(parts) != 4:
+        return None
+    try:
+        x0, y0, x1, y1 = (int(p) for p in parts)
+    except ValueError:
+        return None
+    if x1 <= x0 or y1 <= y0:
+        return None
+    return (x0, y0, x1, y1)
+
+
+def compute_aspect_area(
+    area: Tuple[int, int, int, int],
+    target_w: int = 16,
+    target_h: int = 9,
+) -> Tuple[int, int, int, int]:
+    """
+    タブレット固有のフル座標領域から、指定アスペクト比（既定 16:9）に内接する
+    正円維持エリア `(x0, y0, new_x1, new_y1)` を算出する。
+    """
+    x0, y0, x1, y1 = area
+    width = x1 - x0
+    height = y1 - y0
+    if width <= 0 or height <= 0 or target_w <= 0 or target_h <= 0:
+        return area
+
+    # width / height < target_w / target_h (例: 16:10 盤面を 16:9 に合わせる) -> 縦を詰める
+    if width * target_h < height * target_w:
+        new_height = max(1, round(width * target_h / target_w))
+        return (x0, y0, x1, y0 + new_height)
+    # width / height > target_w / target_h (例: 21:9 盤面を 16:9 に合わせる) -> 横を詰める
+    if width * target_h > height * target_w:
+        new_width = max(1, round(height * target_w / target_h))
+        return (x0, y0, x0 + new_width, y1)
+    return area
+
+
+def get_native_area(device_name: str) -> Optional[Tuple[int, int, int, int]]:
+    """
+    デバイスを一度 ResetArea してから現在のネイティブ最大 Area を取得する。
+    すでに縮小済みの Area を再縮小してしまう事故を防ぐ。
+    """
+    try:
+        subprocess.run(["xsetwacom", "set", device_name, "ResetArea"], check=False)
+        out = subprocess.check_output(
+            ["xsetwacom", "get", device_name, "Area"],
+            stderr=subprocess.DEVNULL,
+            text=True,
+        )
+        return parse_area(out)
+    except Exception:
+        return None
+
+
+def apply_wacom_area(
+    device_name: str,
+    aspect_ratio_16_9: bool,
+    target_w: int = 16,
+    target_h: int = 9,
+) -> bool:
+    """デバイスの描画領域をネイティブ全域または動的アスペクト比補正エリアに設定する"""
+    if not aspect_ratio_16_9:
+        subprocess.run(["xsetwacom", "set", device_name, "ResetArea"], check=False)
+        return True
+
+    native = get_native_area(device_name)
+    if native is None:
+        return False
+
+    x0, y0, x1, y1 = compute_aspect_area(native, target_w=target_w, target_h=target_h)
+    subprocess.run(
+        ["xsetwacom", "set", device_name, "Area", str(x0), str(y0), str(x1), str(y1)],
+        check=False,
+    )
+    return True
 
 
 class WacomManager:
@@ -113,42 +217,30 @@ class WacomManager:
         except Exception as e:
             print(f"[flktux.wacom] Failed to save settings: {e}")
 
+    def _apply_pen_device(self, device_name: str, cfg: Dict[str, Any]):
+        """スタイラスおよび消しゴムに共通の筆圧・スムージング・Area 設定を適用"""
+        curve_args = parse_pressure_curve(cfg.get("pressure_curve", "0 0 100 100"))
+        raw = str(cfg.get("raw_sample", 4))
+        sup = str(cfg.get("suppress", 2))
+        thresh = str(cfg.get("threshold", 20))
+
+        subprocess.run(["xsetwacom", "set", device_name, "PressureCurve", *curve_args], check=False)
+        subprocess.run(["xsetwacom", "set", device_name, "RawSample", raw], check=False)
+        subprocess.run(["xsetwacom", "set", device_name, "Suppress", sup], check=False)
+        subprocess.run(["xsetwacom", "set", device_name, "Threshold", thresh], check=False)
+        apply_wacom_area(device_name, bool(cfg.get("aspect_ratio_16_9", False)))
+
     def apply_settings(self, cfg: Dict[str, Any]):
         """設定を live に適用 (xsetwacom / xinput)"""
         self.detect_devices()
 
         # 1. スタイラスペン設定
         if self.stylus_name:
-            curve = cfg.get("pressure_curve", "0 0 100 100")
-            raw = str(cfg.get("raw_sample", 4))
-            sup = str(cfg.get("suppress", 2))
-            thresh = str(cfg.get("threshold", 20))
-
-            subprocess.run(["xsetwacom", "set", self.stylus_name, "PressureCurve", curve], check=False)
-            subprocess.run(["xsetwacom", "set", self.stylus_name, "RawSample", raw], check=False)
-            subprocess.run(["xsetwacom", "set", self.stylus_name, "Suppress", sup], check=False)
-            subprocess.run(["xsetwacom", "set", self.stylus_name, "Threshold", thresh], check=False)
-
-            if cfg.get("aspect_ratio_16_9", False):
-                # Bamboo 14720 x 9200 (16:10) を 16:9 (14720 x 8280) に合わせ正円を描けるようにする
-                subprocess.run(["xsetwacom", "set", self.stylus_name, "Area", "0", "0", "14720", "8280"], check=False)
-            else:
-                subprocess.run(["xsetwacom", "set", self.stylus_name, "ResetArea"], check=False)
+            self._apply_pen_device(self.stylus_name, cfg)
 
         # 2. 消しゴム設定 (スタイラスと連動)
         if self.eraser_name:
-            curve = cfg.get("pressure_curve", "0 0 100 100")
-            raw = str(cfg.get("raw_sample", 4))
-            sup = str(cfg.get("suppress", 2))
-            thresh = str(cfg.get("threshold", 20))
-            subprocess.run(["xsetwacom", "set", self.eraser_name, "PressureCurve", curve], check=False)
-            subprocess.run(["xsetwacom", "set", self.eraser_name, "RawSample", raw], check=False)
-            subprocess.run(["xsetwacom", "set", self.eraser_name, "Suppress", sup], check=False)
-            subprocess.run(["xsetwacom", "set", self.eraser_name, "Threshold", thresh], check=False)
-            if cfg.get("aspect_ratio_16_9", False):
-                subprocess.run(["xsetwacom", "set", self.eraser_name, "Area", "0", "0", "14720", "8280"], check=False)
-            else:
-                subprocess.run(["xsetwacom", "set", self.eraser_name, "ResetArea"], check=False)
+            self._apply_pen_device(self.eraser_name, cfg)
 
         # 3. 指タッチ設定
         if self.touch_name:
