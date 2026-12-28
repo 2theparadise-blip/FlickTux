@@ -240,16 +240,28 @@ window {
     border: 2px solid #d2e3fc;
 }
 
-/* ================= Flick Cluster (Individual Key Grid) ================= */
+/* ================= Flick Cluster (Independent Popup Window) ================= */
+.flick-cluster-popup {
+    background-color: transparent;
+}
 .flick-cluster {
-    background-color: rgba(20, 21, 24, 0.94);
-    border-radius: 9px;
+    background-color: transparent;
     padding: 3px;
-    border: 1px solid #5f6368;
 }
 .cluster-cell {
     min-width: 48px;
     min-height: 44px;
+    background-color: rgba(32, 33, 36, 0.96);
+    border-radius: 8px;
+    border: 2px solid #5f6368;
+}
+.cluster-cell.key-pressed {
+    background-color: #8ab4f8;
+    border: 2px solid #d2e3fc;
+}
+.cluster-cell-empty {
+    background-color: transparent;
+    border: 2px solid transparent;
 }
 
 /* ================= Handwriting Pad UI ================= */
@@ -303,20 +315,68 @@ window {
 """
 
 
+def compute_cluster_popup_pos(
+    cell_x: int,
+    cell_y: int,
+    cell_w: int,
+    cell_h: int,
+    spacing: int = 3,
+    pad: int = 3,
+    monitor_rect=None,
+):
+    """
+    押されたキーセルのスクリーン絶対座標 (cell_x, cell_y, cell_w, cell_h) に対して、
+    3x3 十字ポップアップの中央セル (1, 1) がピッタリ重なるスクリーン座標 (x, y) と
+    ポップアップ全体サイズ (cluster_w, cluster_h) を返す。
+    FlickTux 窓ではなくモニタ画面端のみでクランプするため、窓の端のキーでも切れない。
+    """
+    w = max(48, int(cell_w))
+    h = max(44, int(cell_h))
+    cluster_w = w * 3 + spacing * 2 + pad * 2
+    cluster_h = h * 3 + spacing * 2 + pad * 2
+
+    # 中央セルの基準位置を元のセル中心に合わせる
+    center_offset_x = w + spacing + pad
+    center_offset_y = h + spacing + pad
+    x = int(cell_x) + (int(cell_w) - w) // 2 - center_offset_x
+    y = int(cell_y) + (int(cell_h) - h) // 2 - center_offset_y
+
+    if monitor_rect is not None:
+        mon_x, mon_y, mon_w, mon_h = monitor_rect
+        max_x = mon_x + max(0, mon_w - cluster_w)
+        max_y = mon_y + max(0, mon_h - cluster_h)
+        x = max(mon_x, min(x, max_x))
+        y = max(mon_y, min(y, max_y))
+
+    return (x, y, cluster_w, cluster_h)
+
+
 class FlickClusterWidget(Gtk.Grid):
     """押されたキーの位置に上下左右＋中央の5つの独立したキーセルを展開する十字型ウィジェット"""
+
+    SPACING = 3
+    PADDING = 3
 
     def __init__(self, on_char_selected=None):
         super().__init__()
         self.on_char_selected = on_char_selected
-        self.set_row_spacing(3)
-        self.set_column_spacing(3)
-        self.set_no_show_all(True)
+        self.set_row_spacing(self.SPACING)
+        self.set_column_spacing(self.SPACING)
+        self.set_row_homogeneous(True)
+        self.set_column_homogeneous(True)
         self.get_style_context().add_class("flick-cluster")
 
         self.cells = {}
         self.labels = {}
+        self.spacers = []
         self.current_chars = {}
+
+        # 3x3 グリッドの四隅に透明スペーサーを置いて中心 (1, 1) の位置崩れを防止
+        for (c, r) in ((0, 0), (2, 0), (0, 2), (2, 2)):
+            spacer = Gtk.Box()
+            spacer.set_size_request(48, 44)
+            self.attach(spacer, c, r, 1, 1)
+            self.spacers.append(spacer)
 
         # 3x3 グリッドのうち十字の 5 箇所にキーセルを配置
         positions = {
@@ -336,7 +396,6 @@ class FlickClusterWidget(Gtk.Grid):
                 | Gdk.EventMask.LEAVE_NOTIFY_MASK
                 | Gdk.EventMask.TOUCH_MASK
             )
-            box.get_style_context().add_class("key-cell")
             box.get_style_context().add_class("cluster-cell")
 
             box.connect("button-press-event", self._on_cell_button_press, direction)
@@ -363,7 +422,8 @@ class FlickClusterWidget(Gtk.Grid):
         return False
 
     def _on_cell_enter(self, widget, event, direction):
-        widget.get_style_context().add_class("key-hovered")
+        if self.current_chars.get(direction):
+            widget.get_style_context().add_class("key-hovered")
         return False
 
     def _on_cell_leave(self, widget, event, direction):
@@ -371,21 +431,34 @@ class FlickClusterWidget(Gtk.Grid):
         return False
 
     def update_cluster(self, flick_data: dict, cell_width: int, cell_height: int):
-        """各方向の文字を更新し、元のキーと完全に同じサイズに設定"""
+        """各方向の文字を更新し、3x3 幾何配置を崩さず元のキーと同じサイズに設定"""
         w = max(48, int(cell_width))
         h = max(44, int(cell_height))
+        for spacer in self.spacers:
+            spacer.set_size_request(w, h)
+
         self.current_chars = {}
         for direction, box in self.cells.items():
             char = flick_data.get(direction, '') if flick_data else ''
             lbl = self.labels[direction]
+            ctx = box.get_style_context()
+            box.set_size_request(w, h)
             if char:
                 self.current_chars[direction] = char
-                lbl.set_markup(f"<span size='15000' weight='bold' color='#ffffff'>{char}</span>")
-                box.set_size_request(w, h)
-                box.show_all()
+                escaped = GLib.markup_escape_text(char)
+                lbl.set_markup(f"<span size='15000' weight='bold' color='#ffffff'>{escaped}</span>")
+                ctx.remove_class("cluster-cell-empty")
+                ctx.add_class("cluster-cell")
+                box.set_opacity(1.0)
+                box.set_sensitive(True)
             else:
                 lbl.set_text("")
-                box.hide()
+                ctx.remove_class("cluster-cell")
+                ctx.remove_class("key-pressed")
+                ctx.remove_class("key-hovered")
+                ctx.add_class("cluster-cell-empty")
+                box.set_opacity(0.0)
+                box.set_sensitive(False)
 
         self.set_highlight('center')
 
@@ -394,17 +467,77 @@ class FlickClusterWidget(Gtk.Grid):
         self.current_direction = direction
         for d, box in self.cells.items():
             ctx = box.get_style_context()
-            if d == direction:
+            if d == direction and self.current_chars.get(d):
                 ctx.add_class("key-pressed")
             else:
                 ctx.remove_class("key-pressed")
 
     def show_cluster(self):
         self.is_open = True
-        self.show()
+        self.show_all()
 
     def hide_cluster(self):
         self.is_open = False
+        self.hide()
+
+
+class FlickClusterPopup(Gtk.Window):
+    """FlickTux 本体の窓境界に縛られず画面上へ展開できる独立透過ポップアップウィンドウ"""
+
+    def __init__(self, on_char_selected=None):
+        super().__init__(type=Gtk.WindowType.POPUP)
+        self.set_decorated(False)
+        self.set_accept_focus(False)
+        self.set_focus_on_map(False)
+        self.set_keep_above(True)
+        self.set_skip_taskbar_hint(True)
+        self.set_skip_pager_hint(True)
+        self.set_resizable(False)
+        self.set_app_paintable(True)
+        self.get_style_context().add_class("flick-cluster-popup")
+
+        screen = self.get_screen()
+        if screen:
+            visual = screen.get_rgba_visual()
+            if visual:
+                self.set_visual(visual)
+
+        self.connect("draw", self._on_draw)
+
+        self.cluster = FlickClusterWidget(on_char_selected=on_char_selected)
+        self.add(self.cluster)
+
+    @property
+    def is_open(self) -> bool:
+        return self.cluster.is_open
+
+    def _on_draw(self, widget, cr):
+        cr.set_operator(cairo.OPERATOR_SOURCE)
+        cr.set_source_rgba(0.0, 0.0, 0.0, 0.0)
+        cr.paint()
+        return False
+
+    def show_at(self, flick_data: dict, cell_x: int, cell_y: int, cell_w: int, cell_h: int, monitor_rect=None):
+        self.cluster.update_cluster(flick_data, cell_w, cell_h)
+        x, y, cw, ch = compute_cluster_popup_pos(
+            cell_x,
+            cell_y,
+            cell_w,
+            cell_h,
+            spacing=FlickClusterWidget.SPACING,
+            pad=FlickClusterWidget.PADDING,
+            monitor_rect=monitor_rect,
+        )
+        self.resize(cw, ch)
+        self.move(x, y)
+        self.cluster.show_cluster()
+        self.show_all()
+
+    def set_highlight(self, direction: str):
+        self.cluster.set_highlight(direction)
+
+    def hide_popup(self):
+        self.cluster.hide_cluster()
         self.hide()
 
 
@@ -470,6 +603,7 @@ class FlickTuxWindow(Gtk.Window):
         # Text Buffer State (Display Bar synchronization)
         self.committed_text = ""
         self.preedit_text = ""
+        self.flick_preview_char = ""
         self.hover_tentative_char = ""
         self.hover_cell_widget = None
 
@@ -653,13 +787,9 @@ class FlickTuxWindow(Gtk.Window):
         self.handwriting_pad.set_no_show_all(True)
         self.body_container.pack_start(self.handwriting_pad, True, True, 0)
 
-        # 4C. Topmost Flick Cluster Container (Overlay over entire window, above header/display!)
-        self.cluster_fixed = Gtk.Fixed()
-        self.cluster_widget = FlickClusterWidget(on_char_selected=self.on_cluster_char_selected)
-        self.cluster_fixed.put(self.cluster_widget, 0, 0)
-        self.root_overlay.add_overlay(self.cluster_fixed)
-        self.root_overlay.set_overlay_pass_through(self.cluster_fixed, True)
-
+        # 4C. Independent Top-Level Flick Cluster Popup (never clipped by FlickTuxWindow bounds)
+        self.cluster_popup = FlickClusterPopup(on_char_selected=self.on_cluster_char_selected)
+        self.cluster_widget = self.cluster_popup.cluster
 
         # Apply CSS
         css_provider = Gtk.CssProvider()
@@ -684,7 +814,7 @@ class FlickTuxWindow(Gtk.Window):
         self.connect("configure-event", self.on_configure)
         self.connect("destroy", self.on_window_destroy)
 
-        if self.current_layout_name == "10キー":
+        if self.current_layout_name in ("10キー", "プッシュボタン"):
             self.numpad_listener.start()
 
         # Background window auto-detector (every 2.5s)
@@ -692,6 +822,15 @@ class FlickTuxWindow(Gtk.Window):
 
     def on_window_destroy(self, widget):
         self._cancel_toggle_timer()
+        try:
+            self.numpad_listener.stop()
+        except Exception:
+            pass
+        try:
+            self.cluster_popup.hide_popup()
+            self.cluster_popup.destroy()
+        except Exception:
+            pass
 
     def _auto_detect_window_mode(self):
         """アクティブウィンドウに応じてコマンド/言語モードを自動追従"""
@@ -709,6 +848,7 @@ class FlickTuxWindow(Gtk.Window):
             self.update_prediction_strip(self.hover_tentative_char or self.preedit_text)
 
     def on_toggle_handwriting_mode(self, btn):
+        self.cluster_popup.hide_popup()
         self.is_handwriting_mode = not self.is_handwriting_mode
         if self.is_handwriting_mode:
             self.grid.hide()
@@ -732,6 +872,7 @@ class FlickTuxWindow(Gtk.Window):
     def on_clear_display_clicked(self, btn):
         self.committed_text = ""
         self.preedit_text = ""
+        self.flick_preview_char = ""
         self.hover_tentative_char = ""
         self.update_display_bar()
         self.update_prediction_strip("")
@@ -739,7 +880,7 @@ class FlickTuxWindow(Gtk.Window):
     def update_display_bar(self):
         """表示スペースの描画更新 (確定テキスト＋下線付き仮入力テキスト)"""
         comm = GLib.markup_escape_text(self.committed_text[-25:] if len(self.committed_text) > 25 else self.committed_text)
-        pre = GLib.markup_escape_text(self.preedit_text or self.hover_tentative_char)
+        pre = GLib.markup_escape_text(self.flick_preview_char or self.preedit_text or self.hover_tentative_char)
 
         if not comm and not pre:
             self.display_label.set_markup("<span color='#5f6368'>文字またはコマンドを入力...</span>")
@@ -780,6 +921,7 @@ class FlickTuxWindow(Gtk.Window):
 
         self.committed_text += insert_text.strip()
         self.preedit_text = ""
+        self.flick_preview_char = ""
         self.update_display_bar()
         self.update_prediction_strip("")
 
@@ -792,6 +934,7 @@ class FlickTuxWindow(Gtk.Window):
         if event.button == 1:
             # 外周 12px マージン内での押下のみ移動ドラッグを開始 (キー領域等の内部誤爆を完全防止)
             if is_on_edge:
+                self.cluster_popup.hide_popup()
                 self.begin_move_drag(event.button, int(event.x_root), int(event.y_root), event.time)
                 return True
         return False
@@ -867,11 +1010,18 @@ class FlickTuxWindow(Gtk.Window):
     def save_layout(self, layout_name):
         try:
             os.makedirs(CONFIG_DIR, exist_ok=True)
-            cfg = {
-                "layout": layout_name,
-                "mode": self.input_mode,
-                "toggle_timeout_ms": self.toggle_timeout_ms
-            }
+            cfg = {}
+            if os.path.exists(CONFIG_FILE):
+                try:
+                    with open(CONFIG_FILE, 'r', encoding='utf-8') as f:
+                        existing = json.load(f)
+                        if isinstance(existing, dict):
+                            cfg = existing
+                except Exception:
+                    cfg = {}
+            cfg["layout"] = layout_name
+            cfg["mode"] = self.input_mode
+            cfg["toggle_timeout_ms"] = self.toggle_timeout_ms
             if self.saved_pos:
                 cfg["window_x"], cfg["window_y"] = self.saved_pos
             with open(CONFIG_FILE, 'w', encoding='utf-8') as f:
@@ -881,6 +1031,7 @@ class FlickTuxWindow(Gtk.Window):
 
     def on_header_press(self, widget, event):
         if event.button == 1:
+            self.cluster_popup.hide_popup()
             self.begin_move_drag(event.button, int(event.x_root), int(event.y_root), event.time)
             return True
         return False
@@ -920,6 +1071,8 @@ class FlickTuxWindow(Gtk.Window):
                 self.numpad_listener.stop()
 
     def rebuild_keys(self):
+        if hasattr(self, "cluster_popup"):
+            self.cluster_popup.hide_popup()
         for child in self.grid.get_children():
             self.grid.remove(child)
 
@@ -957,7 +1110,8 @@ class FlickTuxWindow(Gtk.Window):
             alloc = widget.get_allocation()
             win = widget.get_window()
             if win:
-                origin_x, origin_y = win.get_root_coords(alloc.x, alloc.y)
+                # Gtk.EventBox(visible_window=True) は自身の GdkWindow を持つため (0, 0) が左上原点
+                origin_x, origin_y = win.get_root_coords(0, 0)
                 center_x = origin_x + alloc.width // 2
                 center_y = origin_y + alloc.height // 2
                 return (center_x, center_y)
@@ -1003,11 +1157,12 @@ class FlickTuxWindow(Gtk.Window):
             key_name = info["key"]
             flick_data = info.get("flick_data", KANA_FLICKS.get(key_name, {'center': key_name}))
             center_char = flick_data.get('center', key_name) if flick_data else key_name
+            esc_center = GLib.markup_escape_text(center_char)
             if info.get("num"):
-                num = info["num"]
-                lbl.set_markup(f"<span size='8500' color='#8ab4f8'>{num}</span> <span size='14000' weight='bold' color='#ffffff'>{center_char}</span>")
+                esc_num = GLib.markup_escape_text(str(info["num"]))
+                lbl.set_markup(f"<span size='8500' color='#8ab4f8'>{esc_num}</span> <span size='14000' weight='bold' color='#ffffff'>{esc_center}</span>")
             else:
-                lbl.set_markup(f"<span size='15000' weight='bold' color='#ffffff'>{center_char}</span>")
+                lbl.set_markup(f"<span size='15000' weight='bold' color='#ffffff'>{esc_center}</span>")
         else:
             style = info.get("style", "action-cell")
             box.get_style_context().add_class(style)
@@ -1022,44 +1177,65 @@ class FlickTuxWindow(Gtk.Window):
 
             color = "#202124" if ("enter" in style or (action == "shift" and self.is_shift_latched) or (action == "ctrl" and self.is_ctrl_latched)) else "#e8eaed"
             font_size = "11000" if len(label) > 2 else "13000"
-            lbl.set_markup(f"<span size='{font_size}' weight='bold' color='{color}'>{label}</span>")
+            esc_label = GLib.markup_escape_text(label)
+            lbl.set_markup(f"<span size='{font_size}' weight='bold' color='{color}'>{esc_label}</span>")
 
         box.add(lbl)
         return box
 
+    def _get_monitor_rect_for_point(self, x: int, y: int):
+        """指定スクリーン座標が含まれるモニタの (x, y, w, h) を返す"""
+        try:
+            display = Gdk.Display.get_default()
+            if display:
+                monitor = display.get_monitor_at_point(int(x), int(y))
+                if monitor is None:
+                    monitor = display.get_primary_monitor() or (
+                        display.get_monitor(0) if display.get_n_monitors() > 0 else None
+                    )
+                if monitor is not None:
+                    geom = monitor.get_geometry()
+                    return (geom.x, geom.y, geom.width, geom.height)
+        except Exception:
+            pass
+        return None
+
     def _show_cluster_for_widget(self, widget, flick_data, key_name):
         alloc = widget.get_allocation()
-
-        # widget の root_overlay（ウィンドウ全体）に対する絶対相対座標を計算
-        coords = widget.translate_coordinates(self.root_overlay, 0, 0)
-
-        if coords is not None:
-            wx, wy = coords
+        win = widget.get_window()
+        if win is not None:
+            cell_x, cell_y = win.get_root_coords(0, 0)
         else:
-            wx, wy = alloc.x, alloc.y
+            wx, wy = self.get_position()
+            coords = widget.translate_coordinates(self, 0, 0)
+            if coords is not None:
+                cell_x, cell_y = wx + coords[0], wy + coords[1]
+            else:
+                cell_x, cell_y = wx + alloc.x, wy + alloc.y
 
         cell_w = alloc.width
         cell_h = alloc.height
-        spacing = 3
 
         self.active_flick_key = key_name
         self.active_flick_data = flick_data
 
-        # 十字キーの文字とサイズを設定
-        self.cluster_widget.update_cluster(flick_data, cell_w, cell_h)
-
-        # 十字の中心(1, 1) が押された元のキー(wx, wy) に100%ピッタリ重なるよう配置
-        # 上に1マス(cell_h + spacing)、左に1マス(cell_w + spacing) ずらす
-        cx = wx - (cell_w + spacing)
-        cy = wy - (cell_h + spacing)
-
-        # 元の位置から絶対にズレないようにクランプは行わない！
-        self.cluster_fixed.move(self.cluster_widget, int(cx), int(cy))
-        self.cluster_widget.show_cluster()
+        monitor_rect = self._get_monitor_rect_for_point(
+            cell_x + cell_w // 2,
+            cell_y + cell_h // 2,
+        )
+        self.cluster_popup.show_at(
+            flick_data,
+            cell_x,
+            cell_y,
+            cell_w,
+            cell_h,
+            monitor_rect=monitor_rect,
+        )
 
     def on_cluster_char_selected(self, char: str, direction: str):
         """展開された十字キー（あ、い、う、え、お）が直接タップされた時の処理"""
-        self.cluster_widget.hide_cluster()
+        self.cluster_popup.hide_popup()
+        self.flick_preview_char = ""
         if direction == 'center':
             # 中央キー（例: 「あ」）が押された場合
             if self.active_flick_key and self.active_flick_data:
@@ -1111,19 +1287,23 @@ class FlickTuxWindow(Gtk.Window):
         if event.button not in (1, 3):
             return True
 
-        center_coords = self.snap_pointer_to_cell_center(widget, event)
-        self.drag_start = center_coords
+        press_coords = (float(event.x_root), float(event.y_root))
+        self.drag_start = press_coords
         self.active_cell = info
         self.press_button = event.button
         self.current_dir = 'center'
         self.has_flick_motion = False
-        self.flick_detector.start(center_coords[0], center_coords[1])
+        self.flick_detector.start(press_coords[0], press_coords[1])
         widget.get_style_context().add_class("key-pressed")
 
         if info["type"] == "flick":
             key_name = info["key"]
             flick_data = info.get("flick_data", KANA_FLICKS.get(key_name, {'center': key_name}))
             self._show_cluster_for_widget(widget, flick_data, key_name)
+            center_char = flick_data.get('center', key_name) if flick_data else key_name
+            if center_char:
+                self.flick_preview_char = center_char
+                self.update_display_bar()
 
         return True
 
@@ -1139,13 +1319,13 @@ class FlickTuxWindow(Gtk.Window):
         if direction != self.current_dir:
             self.current_dir = direction
             if info["type"] == "flick":
-                self.cluster_widget.set_highlight(direction)
+                self.cluster_popup.set_highlight(direction)
                 key_name = info["key"]
                 flick_data = info.get("flick_data", KANA_FLICKS.get(key_name, {'center': key_name}))
                 target_char = flick_data.get(direction, '') if flick_data else key_name
+                self.flick_preview_char = target_char or ""
+                self.update_display_bar()
                 if target_char:
-                    self.preedit_text = target_char
-                    self.update_display_bar()
                     self.update_prediction_strip(target_char)
 
         return True
@@ -1153,11 +1333,12 @@ class FlickTuxWindow(Gtk.Window):
     def on_cell_release(self, widget, event, info):
         widget.get_style_context().remove_class("key-pressed")
         self.flick_detector.reset()
+        self.cluster_popup.hide_popup()
+        self.flick_preview_char = ""
 
         if not self.drag_start:
             return True
 
-        button = self.press_button
         flick_dir = self.current_dir
 
         if info["type"] == "flick":
@@ -1165,11 +1346,10 @@ class FlickTuxWindow(Gtk.Window):
             flick_data = info.get("flick_data", KANA_FLICKS.get(key_name, {'center': key_name}))
 
             if self.has_flick_motion and flick_dir != 'center':
-                # 高速フリック：スライドして離した場合 ➔ 即座に入力確定して閉じる
-                self.cluster_widget.hide_cluster()
-                self.commit_toggle()
+                # フリック方向へスライドして離した場合 ➔ 該当方向の文字を確定送信
                 char = flick_data.get(flick_dir, '') if flick_data else ''
                 if char:
+                    self.commit_toggle()
                     self.type_char(char)
                     self.committed_text += char
                     self.preedit_text = ""
@@ -1177,13 +1357,13 @@ class FlickTuxWindow(Gtk.Window):
                     self.last_char = char
                     self.update_display_bar()
                     self.update_prediction_strip(char)
+                else:
+                    self.update_display_bar()
             else:
-                # タップ操作：スライドせずにその場で離した場合
-                # 十字キー（あ、い、う、え、お）を開いたまま残す！
-                # ユーザーは展開された「あ」や各キーを独立して直接タップできる
-                pass
+                # 中心タップ（またはフリック後に中心デッドゾーンへ戻して離した場合）
+                # ➔ 中心文字（例: 「あ」「a」）を即座に入力
+                self.handle_flick_tap(key_name, flick_data)
         else:
-            self.cluster_widget.hide_cluster()
             self.handle_action(info.get("action"))
 
         self.drag_start = None
@@ -1234,7 +1414,7 @@ class FlickTuxWindow(Gtk.Window):
 
     def handle_flick_tap(self, key_name, flick_data):
         cycle = TOGGLE_CYCLES.get(key_name)
-        if cycle:
+        if cycle and len(cycle) > 1:
             if self.toggle_key == key_name and getattr(self, 'toggle_timer_id', None) is not None:
                 self._cancel_toggle_timer()
                 self.toggle_index = (self.toggle_index + 1) % len(cycle)

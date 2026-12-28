@@ -117,11 +117,91 @@ class TestToggleTracker(unittest.TestCase):
         self.assertEqual(self.tracker.last_char, "か")
 
 
+from unittest.mock import patch
+from flktux.engine.emitter import (
+    XdoEmitter,
+    format_xdo_arg,
+    is_pure_printable_ascii,
+)
+from flktux.numpad_listener import NUMPAD_GRID_MAP, NumpadListener
+
+
 class TestXdoEmitter(unittest.TestCase):
     def test_env_display_fallback(self):
         emitter = XdoEmitter(display=":99")
         env = emitter._get_env()
         self.assertEqual(env["DISPLAY"], ":99")
+
+    def test_ascii_helper_and_quoting(self):
+        self.assertTrue(is_pure_printable_ascii("abc-123'\""))
+        self.assertFalse(is_pure_printable_ascii("あ"))
+        self.assertFalse(is_pure_printable_ascii("a\nb"))
+        self.assertFalse(is_pure_printable_ascii(""))
+
+        self.assertEqual(format_xdo_arg("abc"), "'abc'")
+        self.assertEqual(format_xdo_arg("-"), "'-'")
+        self.assertEqual(format_xdo_arg("it's"), '"it\'s"')
+        self.assertEqual(format_xdo_arg('a\'b"c'), '"a\'b\\"c"')
+
+    def test_type_alias_sends_ascii_with_double_dash(self):
+        emitter = XdoEmitter(display=":99")
+        sent = []
+        emitter.send = sent.append
+        # Backwards-compatible XDO.type() alias must exist and work
+        emitter.type("a")
+        emitter.type("-")
+        emitter.type("\n")
+        emitter.type("\t")
+        self.assertEqual(
+            sent,
+            [
+                "type --delay 10 --clearmodifiers -- 'a'\n",
+                "type --delay 10 --clearmodifiers -- '-'\n",
+                "key --clearmodifiers Return\n",
+                "key --clearmodifiers Tab\n",
+            ],
+        )
+
+    def test_japanese_uses_xclip_and_paste_shortcut(self):
+        emitter = XdoEmitter(display=":99")
+        sync_calls = []
+        copied = []
+        emitter._run_xdo_sync = lambda *args: sync_calls.append(args)
+        emitter._copy_to_clipboard = lambda text: (copied.append(text), True)[1]
+        emitter._detect_paste_shortcut = lambda: "ctrl+v"
+
+        with patch("flktux.engine.emitter.time.sleep"):
+            emitter.type("あ")
+            self.assertEqual(copied, ["あ"])
+            self.assertEqual(sync_calls, [("key", "--clearmodifiers", "ctrl+v")])
+
+            # Terminal emulator uses ctrl+shift+v
+            emitter._detect_paste_shortcut = lambda: "ctrl+shift+v"
+            emitter.replace("が")
+            self.assertEqual(copied, ["あ", "が"])
+            self.assertEqual(
+                sync_calls[-2:],
+                [
+                    ("key", "--clearmodifiers", "BackSpace"),
+                    ("key", "--clearmodifiers", "ctrl+shift+v"),
+                ],
+            )
+
+
+class TestNumpadListener(unittest.TestCase):
+    def test_numlock_off_keysyms_mapped(self):
+        self.assertEqual(NUMPAD_GRID_MAP["KP_7"], NUMPAD_GRID_MAP["KP_Home"])
+        self.assertEqual(NUMPAD_GRID_MAP["KP_5"], NUMPAD_GRID_MAP["KP_Begin"])
+        self.assertEqual(NUMPAD_GRID_MAP["KP_0"], NUMPAD_GRID_MAP["KP_Insert"])
+
+    @patch("os.access", return_value=False)
+    @patch("os.path.exists", return_value=True)
+    def test_unreadable_evdev_falls_back_to_x11(self, _mock_exists, _mock_access):
+        listener = NumpadListener(callback=lambda r, c: None, device_path="/dev/input/event99")
+        called = []
+        listener._start_x11_fallback = lambda: (called.append("x11"), True)[1]
+        listener.start()
+        self.assertEqual(called, ["x11"])
 
 
 if __name__ == "__main__":

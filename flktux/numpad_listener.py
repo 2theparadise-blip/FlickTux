@@ -14,28 +14,42 @@ import threading
 import select
 import struct
 from typing import Callable, Optional
-from gi.repository import GLib
+
+try:
+    from gi.repository import GLib
+except Exception:
+    GLib = None
 
 # Physical KeyPad symbol names to 10-key grid positions (row, col)
-# Matches 7, 8, 9 / 4, 5, 6 / 1, 2, 3 / 0
+# Matches 7, 8, 9 / 4, 5, 6 / 1, 2, 3 / 0 (both NumLock ON and NumLock OFF)
 NUMPAD_GRID_MAP = {
     "KP_Divide":   (0, 0),  # Row 0, Col 0: / (記号)
     "KP_7":        (1, 0),  # Row 1, Col 0: 7 (あ / ア / abc / 7)
+    "KP_Home":     (1, 0),  # NumLock OFF: 7
     "KP_8":        (1, 1),  # Row 1, Col 1: 8 (か / カ / def / 8)
+    "KP_Up":       (1, 1),  # NumLock OFF: 8
     "KP_9":        (1, 2),  # Row 1, Col 2: 9 (さ / サ / ghi / 9)
+    "KP_Prior":    (1, 2),  # NumLock OFF: 9
     "KP_Subtract": (1, 3),  # Row 1, Col 3: - (空白)
 
     "KP_4":        (2, 0),  # Row 2, Col 0: 4 (た / タ / jkl / 4)
+    "KP_Left":     (2, 0),  # NumLock OFF: 4
     "KP_5":        (2, 1),  # Row 2, Col 1: 5 (な / ナ / mno / 5)
+    "KP_Begin":    (2, 1),  # NumLock OFF: 5
     "KP_6":        (2, 2),  # Row 2, Col 2: 6 (は / ハ / pqrs / 6)
+    "KP_Right":    (2, 2),  # NumLock OFF: 6
     # Row 2, Col 3: 変換
 
     "KP_1":        (3, 0),  # Row 3, Col 0: 1 (ま / マ / tuv / 1)
+    "KP_End":      (3, 0),  # NumLock OFF: 1
     "KP_2":        (3, 1),  # Row 3, Col 1: 2 (や / ヤ / wxyz / 2)
+    "KP_Down":     (3, 1),  # NumLock OFF: 2
     "KP_3":        (3, 2),  # Row 3, Col 2: 3 (ら / ラ / @._/ / 3)
+    "KP_Next":     (3, 2),  # NumLock OFF: 3
     "KP_Add":      (3, 3),  # Row 3, Col 3: + (次へ)
 
     "KP_0":        (4, 0),  # Row 4, Col 0: 0 (わ / ワ / ␣ / 0)
+    "KP_Insert":   (4, 0),  # NumLock OFF: 0
     "KP_Decimal":  (4, 1),  # Row 4, Col 1: . (、。 / .,?! / .)
     "KP_Multiply": (4, 2),  # Row 4, Col 2: * (切替 / ゛゜小 / a/A)
     "KP_Enter":    (4, 3),  # Row 4, Col 3: Enter (確定)
@@ -87,18 +101,8 @@ class NumpadListener:
         self.grabbed_keycodes = {}
         self.evdev_fd: Optional[int] = None
 
-    def start(self):
-        if self.running:
-            return
-        self.running = True
-
-        # Check if direct device path is specified and accessible
-        if self.device_path and os.path.exists(self.device_path):
-            self.thread = threading.Thread(target=self._run_evdev, daemon=True)
-            self.thread.start()
-            return
-
-        # Fallback to X11 grab
+    def _start_x11_fallback(self):
+        """Start global X11 grab listener as fallback."""
         try:
             from Xlib import X, display, XK
             self.X = X
@@ -106,8 +110,29 @@ class NumpadListener:
             self.XK = XK
             self.thread = threading.Thread(target=self._run_x11, daemon=True)
             self.thread.start()
+            return True
         except ImportError:
             print("[flktux.numpad] python3-xlib not installed; physical numpad listener disabled.", file=sys.stderr)
+            return False
+
+    def start(self):
+        if self.running:
+            return
+        self.running = True
+
+        # Check if direct device path is specified, exists, and is readable
+        if self.device_path and self.device_path != "none" and os.path.exists(self.device_path):
+            if os.access(self.device_path, os.R_OK):
+                self.thread = threading.Thread(target=self._run_evdev, daemon=True)
+                self.thread.start()
+                return
+            print(
+                f"[flktux.numpad] Cannot read {self.device_path} (check 'input' group / setup_udev.sh); "
+                f"falling back to X11 numpad grab.",
+                file=sys.stderr,
+            )
+
+        self._start_x11_fallback()
 
     def stop(self):
         self.running = False
@@ -130,12 +155,28 @@ class NumpadListener:
             except Exception:
                 pass
 
+    def _dispatch(self, r_pos: int, c_pos: int):
+        if GLib is not None:
+            GLib.idle_add(self.callback, r_pos, c_pos)
+        else:
+            self.callback(r_pos, c_pos)
+
     def _run_evdev(self):
         """Direct evdev reader for specific DIY device (with optional EVIOCGRAB)"""
         try:
             real_path = os.path.realpath(self.device_path)
             self.evdev_fd = os.open(real_path, os.O_RDONLY | os.O_NONBLOCK)
+        except OSError as e:
+            if self.running:
+                print(
+                    f"[flktux.numpad] Failed to open {self.device_path} ({e}); "
+                    f"falling back to X11 numpad grab.",
+                    file=sys.stderr,
+                )
+                self._start_x11_fallback()
+            return
 
+        try:
             if self.exclusive_grab:
                 try:
                     import fcntl
@@ -160,7 +201,7 @@ class NumpadListener:
                             if ev_type == 1 and ev_val == 1:  # EV_KEY Press
                                 if ev_code in EVDEV_CODE_MAP:
                                     r_pos, c_pos = EVDEV_CODE_MAP[ev_code]
-                                    GLib.idle_add(self.callback, r_pos, c_pos)
+                                    self._dispatch(r_pos, c_pos)
         except Exception as e:
             if self.running:
                 print(f"[flktux.numpad] Evdev listener error: {e}", file=sys.stderr)
@@ -197,7 +238,7 @@ class NumpadListener:
                     for name, kc in self.grabbed_keycodes.items():
                         if event.detail == kc:
                             r, c = NUMPAD_GRID_MAP[name]
-                            GLib.idle_add(self.callback, r, c)
+                            self._dispatch(r, c)
                             break
         except Exception as e:
             if self.running:
