@@ -13,7 +13,7 @@ use tiny_http::{Header, Method, Response, Server, StatusCode};
 
 use crate::core::config::Config;
 use crate::core::keymap::{
-    load_preset, save_custom_preset, validate_preset_id, Preset, PRESET_IDS,
+    default_custom_dir, load_preset, save_custom_preset, validate_preset_id, Preset, PRESET_IDS,
 };
 
 pub const INDEX_HTML: &str = include_str!("../../web/index.html");
@@ -47,9 +47,10 @@ fn json_ok(msg: impl Into<String>) -> String {
         .unwrap_or_else(|_| r#"{"ok":true}"#.to_string())
 }
 
-/// Pure request handler routing REST APIs and static assets using the default custom preset dir.
+/// Pure request handler routing REST APIs and static assets using the default user custom preset dir.
 pub fn handle_request(method: &Method, path: &str, body: &str) -> (u16, &'static str, String) {
-    handle_request_with_dir(method, path, body, Path::new("configs/keymaps/custom"))
+    let dir = default_custom_dir();
+    handle_request_with_dir(method, path, body, &dir)
 }
 
 /// Request handler with an injectable custom preset directory (used by tests to avoid repo mutations).

@@ -6,7 +6,7 @@ PartOf=graphical-session.target
 
 [Service]
 Type=simple
-ExecStart=/usr/local/bin/flktux run
+ExecStart=/usr/local/bin/flktux-rs run
 Restart=on-failure
 RestartSec=3
 Environment=RUST_LOG=info

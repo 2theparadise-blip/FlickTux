@@ -7,7 +7,6 @@ pub mod native_gtk {
     use std::cell::RefCell;
     use std::rc::Rc;
     use std::sync::{Arc, Mutex};
-    use std::time::{SystemTime, UNIX_EPOCH};
 
     use cairo::Context;
     use gdk::prelude::*;
@@ -19,8 +18,8 @@ pub mod native_gtk {
     };
 
     use crate::core::config::{Config, FlickCommit};
-    use crate::core::flick_engine::{direction, Output};
-    use crate::core::keymap::{load_common, load_preset, Cell, Dir, FlickData, Preset, PRESET_IDS};
+    use crate::core::flick_engine::direction;
+    use crate::core::keymap::{default_custom_dir, load_common, load_preset, Cell, Dir, FlickData, Preset};
     use crate::core::keys::*;
     #[cfg(target_os = "linux")]
     use crate::uinput::emitter::VirtualKeyboard;
@@ -211,10 +210,10 @@ pub mod native_gtk {
                             event.root().1 as i32,
                             event.time(),
                         );
-                        return Inhibit(true);
+                        return glib::Propagation::Stop;
                     }
                 }
-                Inhibit(false)
+                glib::Propagation::Proceed
             });
 
             // Unified Layout Selector (Single button / dropdown)
@@ -237,8 +236,8 @@ pub mod native_gtk {
 
             // Scan user custom keymaps
             let custom_dirs = [
+                default_custom_dir(),
                 std::path::PathBuf::from("configs/keymaps/custom"),
-                glib::home_dir().join(".config/flktux/custom"),
             ];
             for cdir in &custom_dirs {
                 if let Ok(entries) = std::fs::read_dir(cdir) {
@@ -271,8 +270,8 @@ pub mod native_gtk {
                 if let Some(lid) = combo.active_id() {
                     let p_str = lid.as_str();
                     let custom_dirs = [
+                        default_custom_dir(),
                         std::path::PathBuf::from("configs/keymaps/custom"),
-                        glib::home_dir().join(".config/flktux/custom"),
                     ];
                     let mut found_preset = None;
                     for cdir in &custom_dirs {
@@ -335,7 +334,7 @@ pub mod native_gtk {
                         state.current_dir,
                     );
                 }
-                Inhibit(false)
+                glib::Propagation::Proceed
             });
 
             overlay.add(&grid);
@@ -357,7 +356,7 @@ pub mod native_gtk {
                         );
                     }
                 }
-                Inhibit(false)
+                glib::Propagation::Proceed
             });
 
             // Rebuild initial keys
@@ -498,7 +497,6 @@ pub mod native_gtk {
                     let config_c = config_rc.clone();
                     let cell_for_press = cell_clone.clone();
                     let cell_for_motion = cell_clone.clone();
-                    let cell_for_release = cell_clone.clone();
                     let mode_for_action = mode_rc.clone();
                     let preset_for_action = preset_rc.clone();
                     let grid_for_action = grid.clone();
@@ -551,11 +549,10 @@ pub mod native_gtk {
                                 );
                             }
                         }
-                        Inhibit(true)
+                        glib::Propagation::Stop
                     });
 
                     // 2. Motion (Pen / Finger Drag)
-                    let eb_motion = event_box.clone();
                     let guide_motion = guide_area.clone();
                     let active_motion = active_flick_rc.clone();
                     let config_motion = config_rc.clone();
@@ -593,7 +590,7 @@ pub mod native_gtk {
                                 }
                             }
                         }
-                        Inhibit(true)
+                        glib::Propagation::Stop
                     });
 
                     // 3. Button / Touch Release
@@ -619,7 +616,7 @@ pub mod native_gtk {
                                 }
                             }
                         }
-                        Inhibit(true)
+                        glib::Propagation::Stop
                     });
 
                     grid.attach(&event_box, c as i32, r as i32, col_span, row_span);
@@ -854,9 +851,9 @@ pub mod native_gtk {
                     if let Some(ref mut kb) = *lock {
                         let is_kana = ch.chars().any(|c| ('\u{3040}'..='\u{30FF}').contains(&c));
                         if is_kana {
-                            let _ = kb.emit_kana(ch);
+                            let _ = kb.type_kana(ch);
                         } else {
-                            let _ = kb.emit_text(ch);
+                            let _ = kb.type_ascii(ch);
                         }
                     }
                 }
@@ -875,12 +872,12 @@ pub mod native_gtk {
             {
                 if let Ok(mut lock) = keyboard.lock() {
                     if let Some(ref mut kb) = *lock {
-                        let _ = kb.emit_key(&Stroke::new(KEY_BACKSPACE, false, false));
+                        let _ = kb.tap_code(KEY_BACKSPACE);
                         let is_kana = ch.chars().any(|c| ('\u{3040}'..='\u{30FF}').contains(&c));
                         if is_kana {
-                            let _ = kb.emit_kana(ch);
+                            let _ = kb.type_kana(ch);
                         } else {
-                            let _ = kb.emit_text(ch);
+                            let _ = kb.type_ascii(ch);
                         }
                     }
                 }
@@ -901,7 +898,11 @@ pub mod native_gtk {
             {
                 if let Ok(mut lock) = keyboard.lock() {
                     if let Some(ref mut kb) = *lock {
-                        let _ = kb.emit_key(&Stroke::new(keycode, shift, ctrl));
+                        let _ = kb.tap(Stroke {
+                            code: keycode,
+                            shift,
+                            ctrl,
+                        });
                     }
                 }
             }

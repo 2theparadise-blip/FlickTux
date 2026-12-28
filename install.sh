@@ -20,9 +20,30 @@ if [ "$(id -u)" -ne 0 ]; then
 fi
 
 # 1. Install dependencies
-echo "[*] Checking and installing system dependencies (including zinnia handwriting, xclip & touchegg)..."
-apt-get update -qq
-apt-get install -y -qq python3 python3-gi python3-gi-cairo python3-xlib gir1.2-gtk-3.0 xdotool xclip zinnia-utils tegaki-zinnia-japanese xserver-xorg-input-wacom xinput touchegg >/dev/null || true
+echo "[*] Checking and installing system dependencies..."
+REQUIRED_PKGS=(python3 python3-gi python3-gi-cairo python3-xlib gir1.2-gtk-3.0 xdotool xclip xinput)
+OPTIONAL_PKGS=(zinnia-utils tegaki-zinnia-japanese xserver-xorg-input-wacom touchegg)
+FAILED_OPTIONAL_PKGS=()
+INSTALL_WARNINGS=0
+
+if ! apt-get update -qq; then
+    echo "[!] Error: 'apt-get update' failed. Please check your network or apt sources and retry." >&2
+    exit 1
+fi
+if ! apt-get install -y -qq "${REQUIRED_PKGS[@]}"; then
+    echo "[!] Error: Failed to install required packages (${REQUIRED_PKGS[*]})." >&2
+    exit 1
+fi
+for pkg in "${OPTIONAL_PKGS[@]}"; do
+    if ! apt-get install -y -qq "${pkg}" >/dev/null 2>&1; then
+        FAILED_OPTIONAL_PKGS+=("${pkg}")
+    fi
+done
+if [ "${#FAILED_OPTIONAL_PKGS[@]}" -gt 0 ]; then
+    echo "[!] Warning: Optional packages could not be installed: ${FAILED_OPTIONAL_PKGS[*]}" >&2
+    echo "    Related optional features (handwriting / Wacom xsetwacom / Touchégg gestures) may require manual setup." >&2
+    INSTALL_WARNINGS=$((INSTALL_WARNINGS + 1))
+fi
 
 # 2. Deploy source to /opt/flicktux
 echo "[*] Copying files to ${INSTALL_DIR}..."
@@ -33,22 +54,29 @@ if [ "${SCRIPT_DIR}" != "${INSTALL_DIR}" ]; then
     [ -d "${SCRIPT_DIR}/assets" ] && cp -r "${SCRIPT_DIR}/assets" "${INSTALL_DIR}/"
     [ -d "${SCRIPT_DIR}/desktop" ] && cp -r "${SCRIPT_DIR}/desktop" "${INSTALL_DIR}/"
     [ -d "${SCRIPT_DIR}/configs" ] && cp -r "${SCRIPT_DIR}/configs" "${INSTALL_DIR}/"
+    [ -d "${SCRIPT_DIR}/udev" ] && cp -r "${SCRIPT_DIR}/udev" "${INSTALL_DIR}/"
+fi
+# Deploy built Rust native binary (if present) alongside launcher as flktux-rs
+if [ -f "${SCRIPT_DIR}/target/release/flktux" ]; then
+    echo "[*] Installing built Rust native binary to ${INSTALL_DIR}/bin/flktux-rs..."
+    install -m 0755 "${SCRIPT_DIR}/target/release/flktux" "${INSTALL_DIR}/bin/flktux-rs"
 fi
 chmod -R a+rX "${INSTALL_DIR}"
 [ -f "${INSTALL_DIR}/bin/flktux" ] && chmod a+rx "${INSTALL_DIR}/bin/flktux"
+[ -f "${INSTALL_DIR}/bin/flktux-rs" ] && chmod a+rx "${INSTALL_DIR}/bin/flktux-rs"
 [ -f "${INSTALL_DIR}/bin/flktux-settings" ] && chmod a+rx "${INSTALL_DIR}/bin/flktux-settings"
 
 # 3. Install Icon to system paths (Standard Linux Mint / XDG icon theme hierarchy)
 echo "[*] Installing application icons (hicolor 16x16 to 512x512 & pixmaps)..."
-mkdir -p /usr/share/pixmaps
-if [ -d "${INSTALL_DIR}/assets/pixmaps" ]; then
-    cp -r "${INSTALL_DIR}/assets/pixmaps/"* /usr/share/pixmaps/
+mkdir -p /usr/share/pixmaps /usr/share/icons/hicolor
+if [ -d "${INSTALL_DIR}/assets/pixmaps" ] && compgen -G "${INSTALL_DIR}/assets/pixmaps/*" >/dev/null; then
+    cp -r "${INSTALL_DIR}/assets/pixmaps/." /usr/share/pixmaps/
 elif [ -f "${INSTALL_DIR}/assets/icon.png" ]; then
     cp "${INSTALL_DIR}/assets/icon.png" /usr/share/pixmaps/flicktux.png
 fi
 
-if [ -d "${INSTALL_DIR}/assets/icons/hicolor" ]; then
-    cp -r "${INSTALL_DIR}/assets/icons/hicolor/"* /usr/share/icons/hicolor/
+if [ -d "${INSTALL_DIR}/assets/icons/hicolor" ] && compgen -G "${INSTALL_DIR}/assets/icons/hicolor/*" >/dev/null; then
+    cp -r "${INSTALL_DIR}/assets/icons/hicolor/." /usr/share/icons/hicolor/
 elif [ -f "${INSTALL_DIR}/assets/icon.png" ]; then
     mkdir -p /usr/share/icons/hicolor/512x512/apps
     cp "${INSTALL_DIR}/assets/icon.png" /usr/share/icons/hicolor/512x512/apps/flicktux.png
@@ -59,10 +87,13 @@ if command -v gtk-update-icon-cache >/dev/null 2>&1; then
     gtk-update-icon-cache -f -t /usr/share/icons/hicolor 2>/dev/null || true
 fi
 
-# 4. Create symlinks in /usr/local/bin
+# 4. Create symlinks in /usr/local/bin (keep flktux launcher separate from flktux-rs native binary)
 echo "[*] Creating symlinks in ${BIN_DIR}..."
 ln -sf "${INSTALL_DIR}/bin/flktux" "${BIN_DIR}/flktux"
 ln -sf "${INSTALL_DIR}/bin/flktux-settings" "${BIN_DIR}/flktux-settings"
+if [ -x "${INSTALL_DIR}/bin/flktux-rs" ]; then
+    ln -sf "${INSTALL_DIR}/bin/flktux-rs" "${BIN_DIR}/flktux-rs"
+fi
 
 # 5. Install desktop launchers (Application Menu & Dock)
 echo "[*] Installing application menu launchers (Applications & Dock)..."
@@ -195,9 +226,28 @@ if [ -f "${TSRC}" ]; then
     chmod 644 /etc/touchegg/touchegg.conf
 fi
 
+# 9. Configure /dev/uinput udev permissions (for Rust native flktux-rs emit/run)
+UDEV_SRC="${SCRIPT_DIR}/udev/99-flicktux.rules"
+[ ! -f "${UDEV_SRC}" ] && UDEV_SRC="${INSTALL_DIR}/udev/99-flicktux.rules"
+if [ -f "${UDEV_SRC}" ]; then
+    echo "[*] Installing udev rule for /dev/uinput access..."
+    install -d -m 0755 /etc/udev/rules.d /etc/modules-load.d
+    install -m 0644 "${UDEV_SRC}" /etc/udev/rules.d/99-flicktux.rules
+    echo "uinput" > /etc/modules-load.d/flicktux-uinput.conf
+    modprobe uinput 2>/dev/null || true
+    if [ -n "${CONFIGURED_USER}" ] && getent group input >/dev/null 2>&1; then
+        usermod -aG input "${CONFIGURED_USER}" 2>/dev/null || true
+    fi
+    if command -v udevadm >/dev/null 2>&1; then
+        udevadm control --reload-rules 2>/dev/null || true
+        udevadm trigger --subsystem-match=misc --sysname-match=uinput 2>/dev/null || true
+    fi
+fi
+
 if [ -z "${CONFIGURED_USER}" ]; then
-    echo "[!] Warning: No non-root target user detected; skipped per-user F12 keybinding and Touchégg user setup."
+    echo "[!] Warning: No non-root target user detected; skipped per-user F12 keybinding, input group, and Touchégg user setup."
     echo "    Run via 'sudo bash install.sh' from your desktop user account to configure them automatically."
+    INSTALL_WARNINGS=$((INSTALL_WARNINGS + 1))
 fi
 
 # Restart Touchégg daemon
@@ -207,11 +257,18 @@ if command -v systemctl >/dev/null 2>&1; then
 fi
 
 echo "=================================================================="
-echo "FlickTux (flktux) successfully installed!"
+if [ "${INSTALL_WARNINGS}" -gt 0 ]; then
+    echo "FlickTux (flktux) installed with ${INSTALL_WARNINGS} warning(s) (see above)."
+else
+    echo "FlickTux (flktux) successfully installed!"
+fi
 echo "   Launch via: F12 key (Global Toggle)"
 echo "   Launch via: 3-Finger Swipe (Touch Gesture)"
 echo "   Launch via: Plank Dock (Click FlickTux icon)"
 echo "   Launch via: Application Menu (Accessories / System)"
 echo "   Launch via: Terminal ('flktux toggle')"
 echo "   Settings   : 'flktux-settings'"
+if [ -n "${CONFIGURED_USER}" ]; then
+    echo "   Note       : Log out and back in once to activate 'input' group (/dev/uinput)."
+fi
 echo "=================================================================="

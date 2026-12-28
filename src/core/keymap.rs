@@ -172,12 +172,37 @@ pub fn load_common() -> Result<Common, String> {
     serde_json::from_str(COMMON_JSON).map_err(|e| format!("common.json: {e}"))
 }
 
+/// Resolve the default directory for user-customized keymap presets.
+/// Priority:
+///   1. `FLKTUX_CUSTOM_KEYMAPS_DIR` environment variable
+///   2. `$XDG_CONFIG_HOME/flktux/custom`
+///   3. `$HOME/.config/flktux/custom`
+///   4. Fallback: `configs/keymaps/custom`
+pub fn default_custom_dir() -> std::path::PathBuf {
+    if let Ok(override_dir) = std::env::var("FLKTUX_CUSTOM_KEYMAPS_DIR") {
+        if !override_dir.trim().is_empty() {
+            return std::path::PathBuf::from(override_dir);
+        }
+    }
+    if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
+        if !xdg.trim().is_empty() {
+            return std::path::PathBuf::from(xdg).join("flktux/custom");
+        }
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        if !home.trim().is_empty() {
+            return std::path::PathBuf::from(home).join(".config/flktux/custom");
+        }
+    }
+    std::path::PathBuf::from("configs/keymaps/custom")
+}
+
 /// Save a custom preset to disk.
 pub fn save_custom_preset(preset: &Preset, custom_dir: Option<&Path>) -> Result<(), String> {
     validate_preset_id(&preset.id)?;
     let dir = match custom_dir {
         Some(d) => d.to_path_buf(),
-        None => std::path::PathBuf::from("configs/keymaps/custom"),
+        None => default_custom_dir(),
     };
     std::fs::create_dir_all(&dir).map_err(|e| format!("create dir {}: {e}", dir.display()))?;
     let path = dir.join(format!("{}.json", preset.id));

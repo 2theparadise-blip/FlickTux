@@ -291,7 +291,7 @@ pub struct KeymapPreset {
 #### 【Phase 4 詳細タスクリスト】
 * [x] **Task 4.1: 極小組み込み HTTP サーバーの実装**
   * `tiny_http` を用いたメモリ消費 0.5MB 程度の組み込みWebサーバー実装 (`src/server/web_editor.rs`)。
-  * ポート 8080 でローカル待機（CLIオプション `flktux web [--port 8080] [--bind 0.0.0.0]` および `flktux ui/run --web` 対応）。
+  * ポート 8080 でローカル待機（CLIオプション `flktux web [--port 8080] [--bind 127.0.0.1]`、LAN公開時は `--bind 0.0.0.0` 指定、および `flktux ui/run --web` 対応）。
 * [x] **Task 4.2: HTML ver.0.09 アセットのバイナリ内包と配信**
   * `web/index.html`（HTML ver. 0.09）を `include_str!` でシングルバイナリに直接コンパイル。
   * 外部ファイルなしで `http://localhost:8080` からエディタ画面を即時配信。
@@ -299,7 +299,7 @@ pub struct KeymapPreset {
   * `GET /api/presets`: 現在利用可能な全プリセット一覧をJSON返却。
   * `GET /api/presets/:id`: 指定プリセットの詳細JSONを返却。
   * `GET /api/config`: 現在のConfigパラメータを返却。
-  * `POST /api/save`: ブラウザで編集したキーマップを `configs/keymaps/custom/<id>.json` に書き出し。
+  * `POST /api/save`: ブラウザで編集したキーマップを `~/.config/flktux/custom/<id>.json`（`FLKTUX_CUSTOM_KEYMAPS_DIR` で上書き可能）に書き出し。
   * `POST /api/reload`: 保存と同時に実行中のUIへシグナルを送り、画面上のキー配列を即時リロード。
 * [x] **Task 4.4: Phase 4 Web連携テスト**
   * 静的HTML配信、プリセット一覧・詳細取得、キーマップ保存、設定取得、リロードAPIの全自動ユニットテスト（39件合格確認）。

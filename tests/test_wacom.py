@@ -150,5 +150,35 @@ class TestWacomCommands(unittest.TestCase):
         )
 
 
+class TestUnifiedSettings(unittest.TestCase):
+    def test_profiles_and_settings_file_are_shared(self):
+        import flktux.tablet as tablet_mod
+        import flktux.wacom as wacom_mod
+
+        self.assertIs(tablet_mod.PROFILES, wacom_mod.PROFILES)
+        self.assertIs(tablet_mod.PRESSURE_CURVES, wacom_mod.PRESSURE_CURVES)
+        self.assertEqual(tablet_mod.SETTINGS_FILE, wacom_mod.SETTINGS_FILE)
+
+    def test_load_falls_back_to_legacy_wacom_settings(self):
+        import json
+        import tempfile
+        from flktux.wacom import load_tablet_settings, save_tablet_settings
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            primary = os.path.join(tmpdir, "tablet_settings.json")
+            legacy = os.path.join(tmpdir, "wacom_settings.json")
+            with open(legacy, "w", encoding="utf-8") as f:
+                json.dump({"raw_sample": 7, "aspect_ratio_16_9": True}, f)
+
+            # Reads legacy when primary does not exist yet
+            loaded = load_tablet_settings(settings_file=primary, legacy_file=legacy)
+            self.assertEqual(loaded["raw_sample"], 7)
+
+            # Primary takes precedence once saved
+            save_tablet_settings({"raw_sample": 3}, settings_file=primary)
+            loaded2 = load_tablet_settings(settings_file=primary, legacy_file=legacy)
+            self.assertEqual(loaded2["raw_sample"], 3)
+
+
 if __name__ == "__main__":
     unittest.main()
