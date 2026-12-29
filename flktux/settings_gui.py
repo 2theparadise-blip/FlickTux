@@ -31,12 +31,12 @@ try:
     from .tablet import TABLET, PROFILES, PRESSURE_CURVES
     from .wacom import WACOM
     from .keymap import KEYMAP, BUTTON_ACTIONS
-    from .device_scanner import scan_devices, KeypadSniffer
+    from .device_scanner import scan_devices, KeypadSniffer, format_diagnostics
 except (ImportError, ValueError):
     from flktux.tablet import TABLET, PROFILES, PRESSURE_CURVES
     from flktux.wacom import WACOM
     from flktux.keymap import KEYMAP, BUTTON_ACTIONS
-    from flktux.device_scanner import scan_devices, KeypadSniffer
+    from flktux.device_scanner import scan_devices, KeypadSniffer, format_diagnostics
 
 CONFIG_DIR = os.path.expanduser("~/.config/flktux")
 CONFIG_FILE = os.path.join(CONFIG_DIR, "config.json")
@@ -510,14 +510,15 @@ class SettingsDialog(Gtk.Window):
         box.set_border_width(10)
 
         desc = Gtk.Label(
-            label="Arduino (Pro Micro), Raspberry Pi Pico (RP2040), Teensy, QMKキーパッドなどの\n"
-                  "自作10キーデバイスやプッシュフォン型キーボードをFlickTuxに紐付けます。"
+            label="市販USB/Bluetooth外付け10キーや、Arduino / Raspberry Pi Pico / QMKなどの自作10キーをFlickTuxに紐付けます。\n"
+                  "（通常のメインキーボードとは競合しないよう、evdev経由で対象デバイスのみ監視します）"
         )
         desc.set_line_wrap(True)
+        desc.set_xalign(0.0)
         box.pack_start(desc, False, False, 0)
 
         # Device Scanner Frame
-        dev_frame = Gtk.Frame(label="自作10キー / テンキー デバイス選択")
+        dev_frame = Gtk.Frame(label="外付け10キー / 自作キーパッド デバイス選択")
         d_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         d_box.set_border_width(8)
 
@@ -527,7 +528,7 @@ class SettingsDialog(Gtk.Window):
         row_sel.pack_start(self.numpad_combo, True, True, 0)
 
         btn_rescan = Gtk.Button(label="🔍 デバイス再検索")
-        btn_rescan.connect("clicked", lambda w: self._populate_numpad_combo())
+        btn_rescan.connect("clicked", self._on_rescan_numpad_clicked)
         row_sel.pack_start(btn_rescan, False, False, 0)
         d_box.pack_start(row_sel, False, False, 0)
 
@@ -544,7 +545,7 @@ class SettingsDialog(Gtk.Window):
         box.pack_start(dev_frame, False, False, 0)
 
         # Live Sniffer Monitor
-        test_frame = Gtk.Frame(label="🔴 リアルタイム入力テストモニター (自作キーを押すと緑に点灯)")
+        test_frame = Gtk.Frame(label="🔴 リアルタイム入力テストモニター (外付け10キーを押すと反応)")
         t_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         t_box.set_border_width(8)
 
@@ -569,15 +570,48 @@ class SettingsDialog(Gtk.Window):
                 grid.attach(btn, c, r, 1, 1)
                 self.test_buttons[k] = btn
 
-        t_box.pack_start(grid, True, True, 4)
+        t_box.pack_start(grid, False, False, 4)
 
         self.sniffer_status_lbl = Gtk.Label(label="📡 選択されたデバイスからの入力を待機中...")
+        self.sniffer_status_lbl.set_line_wrap(True)
+        self.sniffer_status_lbl.set_xalign(0.0)
         t_box.pack_start(self.sniffer_status_lbl, False, False, 2)
 
         test_frame.add(t_box)
-        box.pack_start(test_frame, True, True, 0)
+        box.pack_start(test_frame, False, False, 0)
 
-        # Start sniffer on active selection
+        # Diagnostics & Live Log Panel
+        diag_frame = Gtk.Frame(label="🩺 認識・権限診断ログ (端末からは `flktux diag` でも確認可能)")
+        diag_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        diag_box.set_border_width(8)
+
+        diag_scroll = Gtk.ScrolledWindow()
+        diag_scroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
+        diag_scroll.set_size_request(-1, 150)
+
+        self.diag_textview = Gtk.TextView()
+        self.diag_textview.set_editable(False)
+        self.diag_textview.set_cursor_visible(False)
+        self.diag_textview.set_monospace(True)
+        self.diag_textview.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
+        diag_scroll.add(self.diag_textview)
+        diag_box.pack_start(diag_scroll, True, True, 0)
+
+        diag_btn_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        btn_diag_refresh = Gtk.Button(label="🔄 診断情報を更新")
+        btn_diag_refresh.connect("clicked", lambda w: self._refresh_numpad_diagnostics())
+        diag_btn_row.pack_start(btn_diag_refresh, False, False, 0)
+
+        btn_diag_copy = Gtk.Button(label="📋 診断ログをコピー")
+        btn_diag_copy.connect("clicked", self._on_copy_diag_clicked)
+        diag_btn_row.pack_start(btn_diag_copy, False, False, 0)
+        diag_box.pack_start(diag_btn_row, False, False, 0)
+
+        diag_frame.add(diag_box)
+        box.pack_start(diag_frame, True, True, 0)
+
+        # Start sniffer on active selection & populate diagnostics
+        self._refresh_numpad_diagnostics()
         self.numpad_combo.connect("changed", self._on_numpad_combo_changed)
         self._start_sniffer_for_current()
 
@@ -586,22 +620,50 @@ class SettingsDialog(Gtk.Window):
     def _populate_numpad_combo(self):
         self.numpad_combo.remove_all()
         devs = scan_devices()
-        keypads = [d for d in devs if d.get("category") in ("diy_keypad", "standard_keyboard")]
+        keypads = [
+            d for d in devs
+            if d.get("category") in ("external_numpad", "diy_keypad", "standard_keyboard")
+        ]
 
         if not keypads:
-            self.numpad_combo.append("none", "⚠️ 10キー / 自作キーパッド未接続 (PC全体で監視)")
+            self.numpad_combo.append("none", "⚠️ 外部10キー未検出 (下の診断ログで /dev/input 権限を確認してください)")
             self.numpad_combo.set_active(0)
             return
 
         cur_saved = self.app_cfg.get("numpad_device", {}).get("device_path", "")
         active_idx = 0
         for idx, k in enumerate(keypads):
-            label = f"{k['name']} - {k.get('description', '')}"
+            perm_badge = "[読取可]" if k.get("readable") else "[権限不足]"
+            label = f"{perm_badge} {k['name']} - {k.get('description', '')}"
             self.numpad_combo.append(k["path"], label)
             if cur_saved and (k["path"] == cur_saved or k.get("real_path") == cur_saved):
                 active_idx = idx
 
         self.numpad_combo.set_active(active_idx)
+
+    def _on_rescan_numpad_clicked(self, widget):
+        self._populate_numpad_combo()
+        self._refresh_numpad_diagnostics()
+        self._start_sniffer_for_current()
+
+    def _refresh_numpad_diagnostics(self):
+        if hasattr(self, "diag_textview"):
+            buf = self.diag_textview.get_buffer()
+            buf.set_text(format_diagnostics())
+
+    def _append_diag_line(self, message: str):
+        if hasattr(self, "diag_textview"):
+            buf = self.diag_textview.get_buffer()
+            end_iter = buf.get_end_iter()
+            buf.insert(end_iter, f"\n[Monitor] {message}")
+        return False
+
+    def _on_copy_diag_clicked(self, widget):
+        if hasattr(self, "diag_textview"):
+            buf = self.diag_textview.get_buffer()
+            text = buf.get_text(buf.get_start_iter(), buf.get_end_iter(), True)
+            Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).set_text(text, -1)
+            self.sniffer_status_lbl.set_text("📋 診断ログをクリップボードへコピーしました")
 
     def _on_numpad_combo_changed(self, combo):
         self._start_sniffer_for_current()
@@ -613,11 +675,22 @@ class SettingsDialog(Gtk.Window):
 
         dev_path = self.numpad_combo.get_active_id()
         if dev_path and dev_path != "none" and os.path.exists(dev_path):
-            self.sniffer_status_lbl.set_text(f"📡 監視中: {os.path.basename(dev_path)} (ボタンを押すと点灯)")
-            self.sniffer = KeypadSniffer(dev_path, self._on_key_sniffed)
+            self.sniffer_status_lbl.set_text(f"📡 監視開始中: {os.path.basename(dev_path)} ...")
+            self.sniffer = KeypadSniffer(
+                dev_path,
+                self._on_key_sniffed,
+                on_status=self._on_sniffer_status,
+            )
             self.sniffer.start()
         else:
-            self.sniffer_status_lbl.set_text("⚪ デバイス未選択または監視不可")
+            self.sniffer_status_lbl.set_text("⚪ デバイス未選択または未検出（下の診断ログを確認してください）")
+
+    def _on_sniffer_status(self, message: str):
+        def _update():
+            self.sniffer_status_lbl.set_text(message)
+            self._append_diag_line(message)
+            return False
+        GLib.idle_add(_update)
 
     def _on_key_sniffed(self, key_label: str):
         GLib.idle_add(self._highlight_key_button, key_label)
@@ -625,7 +698,6 @@ class SettingsDialog(Gtk.Window):
     def _highlight_key_button(self, key_label: str):
         if key_label in self.test_buttons:
             btn = self.test_buttons[key_label]
-            ctx = btn.get_style_context()
             btn.set_label(f"★ {key_label}")
             GLib.timeout_add(300, lambda: btn.set_label(key_label))
         return False
@@ -638,19 +710,40 @@ class SettingsDialog(Gtk.Window):
 
     def _on_bind_numpad_clicked(self, widget):
         dev_path = self.numpad_combo.get_active_id()
+        if not dev_path or dev_path == "none":
+            dialog = Gtk.MessageDialog(
+                transient_for=self,
+                flags=0,
+                message_type=Gtk.MessageType.WARNING,
+                buttons=Gtk.ButtonsType.OK,
+                text="⚠️ バインド可能な10キーデバイスが選択されていません。\n外付け10キーを接続して「デバイス再検索」を押してください。"
+            )
+            dialog.run()
+            dialog.destroy()
+            return
+
         if "numpad_device" not in self.app_cfg:
             self.app_cfg["numpad_device"] = {}
         self.app_cfg["numpad_device"]["enabled"] = True
         self.app_cfg["numpad_device"]["device_path"] = dev_path
         self.app_cfg["numpad_device"]["exclusive_grab"] = self.exclusive_chk.get_active()
+        self.app_cfg["numpad_device"]["allow_x11_grab"] = False
         self._save_app_config()
+        self._refresh_numpad_diagnostics()
+
+        perm_note = ""
+        if not os.access(dev_path, os.R_OK):
+            perm_note = (
+                "\n\n⚠️ 現在このデバイスへの読み取り権限がありません。\n"
+                "端末で `sudo usermod -aG input $USER` を実行し、一度ログアウト→再ログインしてください。"
+            )
 
         dialog = Gtk.MessageDialog(
             transient_for=self,
             flags=0,
             message_type=Gtk.MessageType.INFO,
             buttons=Gtk.ButtonsType.OK,
-            text=f"✅ 10キーデバイスを正常にバインドしました！\nパス: {dev_path}"
+            text=f"✅ 10キーデバイスをバインドしました！（設定画面を閉じると即時反映されます）\nパス: {dev_path}{perm_note}"
         )
         dialog.run()
         dialog.destroy()

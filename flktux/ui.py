@@ -356,6 +356,13 @@ class FlickClusterWidget(Gtk.Grid):
 
     SPACING = 3
     PADDING = 3
+    POSITIONS = {
+        (1, 1): 'center',
+        (1, 0): 'up',
+        (0, 1): 'left',
+        (2, 1): 'right',
+        (1, 2): 'down',
+    }
 
     def __init__(self, on_char_selected=None):
         super().__init__()
@@ -379,24 +386,23 @@ class FlickClusterWidget(Gtk.Grid):
             self.spacers.append(spacer)
 
         # 3x3 グリッドのうち十字の 5 箇所にキーセルを配置
-        positions = {
-            (1, 1): 'center',
-            (1, 0): 'up',
-            (0, 1): 'left',
-            (2, 1): 'right',
-            (1, 2): 'down',
-        }
-
-        for (c, r), direction in positions.items():
+        self.cell_frames = {}
+        for (c, r), direction in self.POSITIONS.items():
             box = Gtk.EventBox()
-            box.set_visible_window(True)
+            # 単一の RGBA ポップアップサーフェス上に直接描画し、子 X11 ウィンドウ由来の透過崩れを防ぐ
+            box.set_visible_window(False)
             box.add_events(
                 Gdk.EventMask.BUTTON_PRESS_MASK
                 | Gdk.EventMask.ENTER_NOTIFY_MASK
                 | Gdk.EventMask.LEAVE_NOTIFY_MASK
                 | Gdk.EventMask.TOUCH_MASK
             )
-            box.get_style_context().add_class("cluster-cell")
+
+            # Gtk.EventBox(visible_window=False) は CSS 背景を描画しないため、内側の Gtk.Box に適用
+            card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+            card.set_halign(Gtk.Align.FILL)
+            card.set_valign(Gtk.Align.FILL)
+            card.get_style_context().add_class("cluster-cell")
 
             box.connect("button-press-event", self._on_cell_button_press, direction)
             box.connect("enter-notify-event", self._on_cell_enter, direction)
@@ -404,10 +410,14 @@ class FlickClusterWidget(Gtk.Grid):
 
             lbl = Gtk.Label()
             lbl.set_use_markup(True)
-            box.add(lbl)
+            lbl.set_halign(Gtk.Align.CENTER)
+            lbl.set_valign(Gtk.Align.CENTER)
+            card.pack_start(lbl, True, True, 0)
+            box.add(card)
 
             self.attach(box, c, r, 1, 1)
             self.cells[direction] = box
+            self.cell_frames[direction] = card
             self.labels[direction] = lbl
 
         self.current_direction = 'center'
@@ -423,11 +433,11 @@ class FlickClusterWidget(Gtk.Grid):
 
     def _on_cell_enter(self, widget, event, direction):
         if self.current_chars.get(direction):
-            widget.get_style_context().add_class("key-hovered")
+            self.cell_frames[direction].get_style_context().add_class("key-hovered")
         return False
 
     def _on_cell_leave(self, widget, event, direction):
-        widget.get_style_context().remove_class("key-hovered")
+        self.cell_frames[direction].get_style_context().remove_class("key-hovered")
         return False
 
     def update_cluster(self, flick_data: dict, cell_width: int, cell_height: int):
@@ -441,8 +451,10 @@ class FlickClusterWidget(Gtk.Grid):
         for direction, box in self.cells.items():
             char = flick_data.get(direction, '') if flick_data else ''
             lbl = self.labels[direction]
-            ctx = box.get_style_context()
+            card = self.cell_frames[direction]
+            ctx = card.get_style_context()
             box.set_size_request(w, h)
+            card.set_size_request(w, h)
             if char:
                 self.current_chars[direction] = char
                 escaped = GLib.markup_escape_text(char)
@@ -465,8 +477,8 @@ class FlickClusterWidget(Gtk.Grid):
     def set_highlight(self, direction: str):
         """選択されている方向のキーをハイライト（青点灯）"""
         self.current_direction = direction
-        for d, box in self.cells.items():
-            ctx = box.get_style_context()
+        for d, card in self.cell_frames.items():
+            ctx = card.get_style_context()
             if d == direction and self.current_chars.get(d):
                 ctx.add_class("key-pressed")
             else:
@@ -484,7 +496,7 @@ class FlickClusterWidget(Gtk.Grid):
 class FlickClusterPopup(Gtk.Window):
     """FlickTux 本体の窓境界に縛られず画面上へ展開できる独立透過ポップアップウィンドウ"""
 
-    def __init__(self, on_char_selected=None):
+    def __init__(self, parent=None, on_char_selected=None):
         super().__init__(type=Gtk.WindowType.POPUP)
         self.set_decorated(False)
         self.set_accept_focus(False)
@@ -492,6 +504,10 @@ class FlickClusterPopup(Gtk.Window):
         self.set_keep_above(True)
         self.set_skip_taskbar_hint(True)
         self.set_skip_pager_hint(True)
+        self.set_type_hint(Gdk.WindowTypeHint.TOOLTIP)
+        self.set_gravity(Gdk.Gravity.NORTH_WEST)
+        if parent is not None:
+            self.set_transient_for(parent)
         self.set_resizable(False)
         self.set_app_paintable(True)
         self.get_style_context().add_class("flick-cluster-popup")
@@ -502,7 +518,9 @@ class FlickClusterPopup(Gtk.Window):
             if visual:
                 self.set_visual(visual)
 
+        self._last_cell_size = (48, 44)
         self.connect("draw", self._on_draw)
+        self.connect("size-allocate", self._on_size_allocate)
 
         self.cluster = FlickClusterWidget(on_char_selected=on_char_selected)
         self.add(self.cluster)
@@ -517,6 +535,44 @@ class FlickClusterPopup(Gtk.Window):
         cr.paint()
         return False
 
+    def _on_size_allocate(self, widget, allocation):
+        if self.is_open:
+            gdk_win = self.get_window()
+            if gdk_win is not None:
+                self._apply_cross_shape(gdk_win, self._last_cell_size[0], self._last_cell_size[1])
+
+    def _apply_cross_shape(self, gdk_win, cell_w: int, cell_h: int):
+        """文字があるセル領域だけを X11 shape に切り抜き、空き角の黒塗りや不要な枠影を排除"""
+        try:
+            w = max(48, int(cell_w))
+            h = max(44, int(cell_h))
+            spacing = FlickClusterWidget.SPACING
+            pad = FlickClusterWidget.PADDING
+            region = cairo.Region()
+            has_rect = False
+
+            for (col, row), direction in FlickClusterWidget.POSITIONS.items():
+                if not self.cluster.current_chars.get(direction):
+                    continue
+                box = self.cluster.cells.get(direction)
+                rx = pad + col * (w + spacing)
+                ry = pad + row * (h + spacing)
+                rw, rh = w, h
+                if box is not None:
+                    alloc = box.get_allocation()
+                    if alloc.width >= w and alloc.height >= h:
+                        coords = box.translate_coordinates(self, 0, 0)
+                        if coords is not None:
+                            rx, ry = int(coords[0]), int(coords[1])
+                            rw, rh = int(alloc.width), int(alloc.height)
+                region.union(cairo.RectangleInt(rx, ry, rw, rh))
+                has_rect = True
+
+            if has_rect:
+                gdk_win.shape_combine_region(region, 0, 0)
+        except Exception:
+            pass
+
     def show_at(self, flick_data: dict, cell_x: int, cell_y: int, cell_w: int, cell_h: int, monitor_rect=None):
         self.cluster.update_cluster(flick_data, cell_w, cell_h)
         x, y, cw, ch = compute_cluster_popup_pos(
@@ -528,10 +584,20 @@ class FlickClusterPopup(Gtk.Window):
             pad=FlickClusterWidget.PADDING,
             monitor_rect=monitor_rect,
         )
+        self._last_cell_size = (cell_w, cell_h)
+        self.set_size_request(cw, ch)
         self.resize(cw, ch)
         self.move(x, y)
         self.cluster.show_cluster()
         self.show_all()
+
+        # Cinnamon (Muffin) 等のコンポジタ環境でも表示後に絶対座標・形状・最前面を確定させる
+        self.move(x, y)
+        gdk_win = self.get_window()
+        if gdk_win is not None:
+            gdk_win.move_resize(x, y, cw, ch)
+            self._apply_cross_shape(gdk_win, cell_w, cell_h)
+            gdk_win.raise_()
 
     def set_highlight(self, direction: str):
         self.cluster.set_highlight(direction)
@@ -586,6 +652,7 @@ class FlickTuxWindow(Gtk.Window):
         self.saved_pos = None
         self.numpad_dev_path = None
         self.numpad_exclusive = False
+        self.numpad_allow_x11_grab = False
         self.load_saved_config()
 
         self.last_char = ""
@@ -623,11 +690,12 @@ class FlickTuxWindow(Gtk.Window):
         self.toggle_index = 0
         self.toggle_timer_id = None
 
-        # Numpad listener
+        # Numpad listener (X11 global grab disabled by default to avoid main keyboard conflict)
         self.numpad_listener = NumpadListener(
             self.on_numpad_event,
             device_path=self.numpad_dev_path,
-            exclusive_grab=self.numpad_exclusive
+            exclusive_grab=self.numpad_exclusive,
+            allow_x11_grab=self.numpad_allow_x11_grab,
         )
 
         # Root Overlay covering entire window so flick cluster renders above everything
@@ -788,7 +856,7 @@ class FlickTuxWindow(Gtk.Window):
         self.body_container.pack_start(self.handwriting_pad, True, True, 0)
 
         # 4C. Independent Top-Level Flick Cluster Popup (never clipped by FlickTuxWindow bounds)
-        self.cluster_popup = FlickClusterPopup(on_char_selected=self.on_cluster_char_selected)
+        self.cluster_popup = FlickClusterPopup(parent=self, on_char_selected=self.on_cluster_char_selected)
         self.cluster_widget = self.cluster_popup.cluster
 
         # Apply CSS
@@ -997,7 +1065,8 @@ class FlickTuxWindow(Gtk.Window):
                     self.toggle_timeout_ms = int(data.get("toggle_timeout_ms", DEFAULT_TOGGLE_TIMEOUT_MS))
                     np_cfg = data.get("numpad_device", {})
                     self.numpad_dev_path = np_cfg.get("device_path")
-                    self.numpad_exclusive = np_cfg.get("exclusive_grab", False)
+                    self.numpad_exclusive = bool(np_cfg.get("exclusive_grab", False))
+                    self.numpad_allow_x11_grab = bool(np_cfg.get("allow_x11_grab", False))
                     if "window_x" in data and "window_y" in data:
                         self.saved_pos = (int(data["window_x"]), int(data["window_y"]))
                     return
@@ -1006,6 +1075,31 @@ class FlickTuxWindow(Gtk.Window):
         self.current_layout_name = "Google"
         self.input_mode = "kana"
         self.toggle_timeout_ms = DEFAULT_TOGGLE_TIMEOUT_MS
+
+    def reload_numpad_config(self):
+        """設定画面での外部10キー変更を再起動なしで即時反映する"""
+        try:
+            self.numpad_listener.stop()
+        except Exception:
+            pass
+        try:
+            if os.path.exists(CONFIG_FILE):
+                with open(CONFIG_FILE, 'r', encoding='utf-8') as f:
+                    data = json.load(f)
+                    np_cfg = data.get("numpad_device", {})
+                    self.numpad_dev_path = np_cfg.get("device_path")
+                    self.numpad_exclusive = bool(np_cfg.get("exclusive_grab", False))
+                    self.numpad_allow_x11_grab = bool(np_cfg.get("allow_x11_grab", False))
+        except Exception:
+            pass
+        self.numpad_listener = NumpadListener(
+            self.on_numpad_event,
+            device_path=self.numpad_dev_path,
+            exclusive_grab=self.numpad_exclusive,
+            allow_x11_grab=self.numpad_allow_x11_grab,
+        )
+        if self.current_layout_name in ("10キー", "プッシュボタン"):
+            self.numpad_listener.start()
 
     def save_layout(self, layout_name):
         try:
@@ -1039,6 +1133,7 @@ class FlickTuxWindow(Gtk.Window):
     def on_open_settings(self, widget):
         from .settings_gui import SettingsDialog
         win = SettingsDialog()
+        win.connect("destroy", lambda *_: self.reload_numpad_config())
         win.show_all()
 
     def on_close_clicked(self, widget):
@@ -1184,7 +1279,7 @@ class FlickTuxWindow(Gtk.Window):
         return box
 
     def _get_monitor_rect_for_point(self, x: int, y: int):
-        """指定スクリーン座標が含まれるモニタの (x, y, w, h) を返す"""
+        """指定スクリーン座標が含まれるモニタの作業領域 (x, y, w, h) を返す"""
         try:
             display = Gdk.Display.get_default()
             if display:
@@ -1194,6 +1289,9 @@ class FlickTuxWindow(Gtk.Window):
                         display.get_monitor(0) if display.get_n_monitors() > 0 else None
                     )
                 if monitor is not None:
+                    workarea = monitor.get_workarea()
+                    if workarea.width > 0 and workarea.height > 0:
+                        return (workarea.x, workarea.y, workarea.width, workarea.height)
                     geom = monitor.get_geometry()
                     return (geom.x, geom.y, geom.width, geom.height)
         except Exception:
@@ -1239,7 +1337,11 @@ class FlickTuxWindow(Gtk.Window):
         if direction == 'center':
             # 中央キー（例: 「あ」）が押された場合
             if self.active_flick_key and self.active_flick_data:
-                self.handle_flick_tap(self.active_flick_key, self.active_flick_data)
+                self.handle_flick_tap(
+                    self.active_flick_key,
+                    self.active_flick_data,
+                    allow_toggle=(self.current_layout_name == "ガラケー"),
+                )
             else:
                 self.commit_toggle()
                 self.type_char(char)
@@ -1361,8 +1463,13 @@ class FlickTuxWindow(Gtk.Window):
                     self.update_display_bar()
             else:
                 # 中心タップ（またはフリック後に中心デッドゾーンへ戻して離した場合）
-                # ➔ 中心文字（例: 「あ」「a」）を即座に入力
-                self.handle_flick_tap(key_name, flick_data)
+                # ➔ フリック系配列では連続中心入力（「ああ」等）をそのまま確定送信、
+                #    ガラケー配列のみ連打トグル（「あ➔い➔う…」）を有効化
+                self.handle_flick_tap(
+                    key_name,
+                    flick_data,
+                    allow_toggle=(self.current_layout_name == "ガラケー"),
+                )
         else:
             self.handle_action(info.get("action"))
 
@@ -1378,7 +1485,8 @@ class FlickTuxWindow(Gtk.Window):
             if cell_info["type"] == "flick":
                 key_name = cell_info["key"]
                 flick_data = cell_info.get("flick_data", KANA_FLICKS.get(key_name, {'center': key_name}))
-                self.handle_flick_tap(key_name, flick_data)
+                # 物理10キーはフリックできないため連打トグルを有効化
+                self.handle_flick_tap(key_name, flick_data, allow_toggle=True)
             else:
                 self.handle_action(cell_info.get("action"))
 
@@ -1412,8 +1520,8 @@ class FlickTuxWindow(Gtk.Window):
         self.last_char = char
         XDO.replace(char)
 
-    def handle_flick_tap(self, key_name, flick_data):
-        cycle = TOGGLE_CYCLES.get(key_name)
+    def handle_flick_tap(self, key_name, flick_data, allow_toggle: bool = False):
+        cycle = TOGGLE_CYCLES.get(key_name) if allow_toggle else None
         if cycle and len(cycle) > 1:
             if self.toggle_key == key_name and getattr(self, 'toggle_timer_id', None) is not None:
                 self._cancel_toggle_timer()

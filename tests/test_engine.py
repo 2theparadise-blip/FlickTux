@@ -188,20 +188,128 @@ class TestXdoEmitter(unittest.TestCase):
             )
 
 
+import tempfile
+from flktux.device_scanner import (
+    NUMPAD_DIGIT_CODES,
+    _inspect_device_path,
+    parse_capability_bitmap,
+)
+
+
 class TestNumpadListener(unittest.TestCase):
-    def test_numlock_off_keysyms_mapped(self):
+    def test_numlock_off_keysyms_mapped_and_no_main_backspace_grab(self):
         self.assertEqual(NUMPAD_GRID_MAP["KP_7"], NUMPAD_GRID_MAP["KP_Home"])
         self.assertEqual(NUMPAD_GRID_MAP["KP_5"], NUMPAD_GRID_MAP["KP_Begin"])
         self.assertEqual(NUMPAD_GRID_MAP["KP_0"], NUMPAD_GRID_MAP["KP_Insert"])
+        # Main keyboard BackSpace must never be in the global X11 grab table
+        self.assertNotIn("BackSpace", NUMPAD_GRID_MAP)
 
     @patch("os.access", return_value=False)
     @patch("os.path.exists", return_value=True)
-    def test_unreadable_evdev_falls_back_to_x11(self, _mock_exists, _mock_access):
+    def test_unreadable_evdev_does_not_hijack_main_keyboard_by_default(self, _mock_exists, _mock_access):
         listener = NumpadListener(callback=lambda r, c: None, device_path="/dev/input/event99")
         called = []
         listener._start_x11_fallback = lambda: (called.append("x11"), True)[1]
         listener.start()
+        self.assertEqual(called, [])
+        self.assertIn("権限不足", listener.status_message)
+
+    @patch("os.access", return_value=False)
+    @patch("os.path.exists", return_value=True)
+    def test_explicit_allow_x11_grab_falls_back_to_x11(self, _mock_exists, _mock_access):
+        listener = NumpadListener(
+            callback=lambda r, c: None,
+            device_path="/dev/input/event99",
+            allow_x11_grab=True,
+        )
+        called = []
+        listener._start_x11_fallback = lambda: (called.append("x11"), True)[1]
+        listener.start()
         self.assertEqual(called, ["x11"])
+
+    @patch("flktux.numpad_listener.scan_devices")
+    def test_autodetect_picks_external_numpad_and_skips_standard_keyboard(self, mock_scan):
+        mock_scan.return_value = [
+            {
+                "name": "AT Translated Set 2 keyboard",
+                "path": "/dev/input/event0",
+                "real_path": "/dev/input/event0",
+                "category": "standard_keyboard",
+                "readable": True,
+            },
+            {
+                "name": "USB HID v1.11",
+                "path": "/dev/input/event7",
+                "real_path": "/dev/input/event7",
+                "category": "external_numpad",
+                "readable": True,
+            },
+        ]
+        listener = NumpadListener(callback=lambda r, c: None, device_path=None)
+        self.assertEqual(listener._resolve_target_device(), "/dev/input/event7")
+
+
+class TestDeviceScanner(unittest.TestCase):
+    def test_parse_capability_bitmap_64bit_words(self):
+        # Word 0 (low 64 bits): bit 0 and bit 1 (EV_SYN=0, EV_KEY=1) -> 0x3
+        # Word 1 (bits 64..127): bit 71 (KEY_KP7 = 64 + 7) -> 1 << 7 = 0x80
+        bits = parse_capability_bitmap("80 3", word_bits=64)
+        self.assertEqual(bits, {0, 1, 71})
+
+    def test_capability_bitmap_detects_kp0_to_kp9_numpad(self):
+        word1 = 0
+        for code in NUMPAD_DIGIT_CODES:
+            word1 |= 1 << (code - 64)
+        parsed = parse_capability_bitmap(f"{word1:x} 0", word_bits=64)
+        self.assertTrue(NUMPAD_DIGIT_CODES.issubset(parsed))
+
+    def test_generic_named_usb_numpad_classified_as_external_numpad(self):
+        import os
+
+        with tempfile.TemporaryDirectory() as tmp:
+            dev_dir = os.path.join(tmp, "device")
+            cap_dir = os.path.join(dev_dir, "capabilities")
+            id_dir = os.path.join(dev_dir, "id")
+            os.makedirs(cap_dir)
+            os.makedirs(id_dir)
+            with open(os.path.join(dev_dir, "name"), "w", encoding="utf-8") as f:
+                f.write("USB HID v1.11\n")
+            with open(os.path.join(id_dir, "vendor"), "w", encoding="utf-8") as f:
+                f.write("04d9\n")
+            with open(os.path.join(id_dir, "product"), "w", encoding="utf-8") as f:
+                f.write("1203\n")
+            # EV_SYN + EV_KEY = 0x3
+            with open(os.path.join(cap_dir, "ev"), "w", encoding="utf-8") as f:
+                f.write("3\n")
+            # KEY_KP0..KEY_KP9 (bits 71..82) without QWERTY alpha keys
+            word1 = 0
+            for code in NUMPAD_DIGIT_CODES:
+                word1 |= 1 << (code - 64)
+            with open(os.path.join(cap_dir, "key"), "w", encoding="utf-8") as f:
+                f.write(f"{word1:x} 0\n")
+
+            orig_exists = os.path.exists
+            orig_open = open
+
+            def fake_exists(p):
+                if p.startswith("/sys/class/input/event42/device"):
+                    return orig_exists(p.replace("/sys/class/input/event42/device", dev_dir))
+                return orig_exists(p)
+
+            def fake_open(p, *args, **kwargs):
+                if isinstance(p, str) and p.startswith("/sys/class/input/event42/device"):
+                    p = p.replace("/sys/class/input/event42/device", dev_dir)
+                return orig_open(p, *args, **kwargs)
+
+            with patch("os.path.exists", side_effect=fake_exists), \
+                 patch("builtins.open", side_effect=fake_open), \
+                 patch("os.access", return_value=True):
+                info = _inspect_device_path("/dev/input/event42", "/dev/input/event42")
+                self.assertIsNotNone(info)
+                self.assertEqual(info["category"], "external_numpad")
+                self.assertTrue(info["is_recommended"])
+                self.assertTrue(info["has_numpad_keys"])
+                self.assertTrue(info["readable"])
 
 
 if __name__ == "__main__":
