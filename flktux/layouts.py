@@ -188,7 +188,7 @@ def get_layout(layout_name: str, mode: str = "kana"):
             [{"type": "flick", "key": k1, "num": "1", "flick_data": fd_map.get(k1)},
              {"type": "flick", "key": k2, "num": "2", "flick_data": fd_map.get(k2)},
              {"type": "flick", "key": k3, "num": "3", "flick_data": fd_map.get(k3)},
-             {"type": "action", "label": "確定", "num": "Ent", "action": "enter", "style": "enter-cell"}],
+             {"type": "action", "label": "変換", "num": "Ent", "action": "convert", "style": "action-cell"}],
             [{"type": "flick", "key": k0, "num": "0", "flick_data": fd_map.get(k0)},
              {"type": "action", "label": "゛゜小" if mode == "kana" else "a/A", "num": "変", "action": "dakuten" if mode in ("kana", "katakana") else "shift", "style": "action-cell"},
              {"type": "flick", "key": kdot, "num": ".", "flick_data": fd_map.get(kdot)},

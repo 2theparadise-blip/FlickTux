@@ -312,5 +312,31 @@ class TestDeviceScanner(unittest.TestCase):
                 self.assertTrue(info["readable"])
 
 
+class TestTenKeyConvertButton(unittest.TestCase):
+    def test_10key_text_modes_have_convert_above_enter(self):
+        from flktux.layouts import get_layout
+
+        for mode in ("kana", "katakana", "alpha"):
+            mat = get_layout("10キー", mode)
+            upper = mat[3][3]
+            lower = mat[4][3]
+            self.assertEqual(upper["label"], "変換")
+            self.assertEqual(upper["action"], "convert")
+            self.assertEqual(upper["num"], "Ent")
+            self.assertEqual(lower["label"], "確定")
+            self.assertEqual(lower["action"], "enter")
+
+    def test_10key_number_and_nav_modes_unchanged(self):
+        from flktux.layouts import get_layout
+
+        num_mat = get_layout("10キー", "number")
+        self.assertEqual(num_mat[3][3]["label"], "確定")
+        self.assertEqual(num_mat[3][3]["action"], "enter")
+
+        nav_mat = get_layout("10キー", "nav")
+        self.assertEqual(nav_mat[3][2]["label"], "決定")
+        self.assertEqual(nav_mat[3][3]["label"], "確定")
+
+
 if __name__ == "__main__":
     unittest.main()
