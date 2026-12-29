@@ -97,7 +97,7 @@ def get_layout(layout_name: str, mode: str = "kana"):
     }.get(mode, "あ")
 
     # -------------------------------------------------------------------------
-    if layout_name == "10キー":
+    if layout_name in ("10キー", "外付け10キー"):
         mode_btn_label = {
             "kana": "かな",
             "katakana": "カナ",
@@ -190,7 +190,7 @@ def get_layout(layout_name: str, mode: str = "kana"):
             [{"type": "flick", "key": k1, "num": "1", "flick_data": fd_map.get(k1)},
              {"type": "flick", "key": k2, "num": "2", "flick_data": fd_map.get(k2)},
              {"type": "flick", "key": k3, "num": "3", "flick_data": fd_map.get(k3)},
-             {"type": "action", "label": "確定", "num": "Ent", "action": "enter", "style": "enter-cell"}],
+             {"type": "action", "label": "変換", "num": "Ent", "action": "convert", "style": "action-cell"}],
             [{"type": "flick", "key": k0, "num": "0", "flick_data": fd_map.get(k0)},
              {"type": "action", "label": "゛゜小" if mode == "kana" else "a/A", "num": "変", "action": "dakuten" if mode in ("kana", "katakana") else "shift", "style": "action-cell"},
              {"type": "flick", "key": kdot, "num": ".", "flick_data": fd_map.get(kdot)},
@@ -478,6 +478,20 @@ def get_layout(layout_name: str, mode: str = "kana"):
         ]
 
 
+# Canonical header / settings layout menu order: (internal_id, display_label)
+LAYOUT_MENU_OPTIONS = [
+    ("Google", "Google"),
+    ("iPhone", "iPhone"),
+    ("Galaxy", "GALAXY"),
+    ("10キー", "10キー"),
+    ("プッシュボタン", "プッシュ"),
+    ("ガラケー", "ガラケー"),
+    ("外付け10キー", "外付け10キー"),
+]
+
+# Layouts that automatically activate the physical 10-key hardware listener
+PHYSICAL_NUMPAD_LAYOUTS = ("外付け10キー", "プッシュボタン")
+
 # Base dictionary for backward compatibility
 LAYOUTS = {
     "Google": get_layout("Google", "kana"),
@@ -486,6 +500,7 @@ LAYOUTS = {
     "ガラケー": get_layout("ガラケー", "kana"),
     "10キー": get_layout("10キー", "kana"),
     "プッシュボタン": get_layout("プッシュボタン", "kana"),
+    "外付け10キー": get_layout("外付け10キー", "kana"),
 }
 
 

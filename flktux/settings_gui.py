@@ -316,8 +316,12 @@ class SettingsDialog(Gtk.Window):
         row1 = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
         row1.pack_start(Gtk.Label(label="起動時の配列:"), False, False, 0)
         self.preset_combo = Gtk.ComboBoxText()
-        for p in ["Google", "Galaxy", "iPhone", "ガラケー", "10キー"]:
-            self.preset_combo.append(p, p)
+        try:
+            from .layouts import LAYOUT_MENU_OPTIONS
+        except (ImportError, ValueError):
+            from flktux.layouts import LAYOUT_MENU_OPTIONS
+        for lid, label in LAYOUT_MENU_OPTIONS:
+            self.preset_combo.append(lid, label)
         self.preset_combo.set_active_id(self.app_cfg.get("default_layout", "Google"))
         row1.pack_start(self.preset_combo, True, True, 0)
         b_layout.pack_start(row1, False, False, 0)
