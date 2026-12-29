@@ -705,7 +705,7 @@ class FlickTuxWindow(Gtk.Window):
         self.toggle_timeout_ms = DEFAULT_TOGGLE_TIMEOUT_MS
         self.saved_pos = None
         self.numpad_dev_path = None
-        self.numpad_exclusive = False
+        self.numpad_exclusive = None
         self.numpad_allow_x11_grab = False
         self.show_hints = True
         self.first_run_hint_shown = False
@@ -1200,7 +1200,8 @@ class FlickTuxWindow(Gtk.Window):
                     self.first_run_hint_shown = bool(data.get("first_run_hint_shown", False))
                     np_cfg = data.get("numpad_device", {})
                     self.numpad_dev_path = np_cfg.get("device_path")
-                    self.numpad_exclusive = bool(np_cfg.get("exclusive_grab", False))
+                    raw_excl = np_cfg.get("exclusive_grab")
+                    self.numpad_exclusive = bool(raw_excl) if raw_excl is not None else None
                     self.numpad_allow_x11_grab = bool(np_cfg.get("allow_x11_grab", False))
                     if "window_x" in data and "window_y" in data:
                         self.saved_pos = (int(data["window_x"]), int(data["window_y"]))
@@ -1223,7 +1224,8 @@ class FlickTuxWindow(Gtk.Window):
                     data = json.load(f)
                     np_cfg = data.get("numpad_device", {})
                     self.numpad_dev_path = np_cfg.get("device_path")
-                    self.numpad_exclusive = bool(np_cfg.get("exclusive_grab", False))
+                    raw_excl = np_cfg.get("exclusive_grab")
+                    self.numpad_exclusive = bool(raw_excl) if raw_excl is not None else None
                     self.numpad_allow_x11_grab = bool(np_cfg.get("allow_x11_grab", False))
         except Exception:
             pass

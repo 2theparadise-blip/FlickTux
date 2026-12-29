@@ -41,18 +41,30 @@ def _log_numpad(msg: str):
     print(f"[flktux.numpad] {msg}", file=sys.stderr)
 
 
+DEDICATED_NUMPAD_CATEGORIES = ("external_numpad", "diy_keypad")
+
+
+def default_exclusive_grab_for_category(category: Optional[str]) -> bool:
+    """専用外付け10キー・自作キーパッドは既定で EVIOCGRAB=ON、標準キーボード等は OFF"""
+    return category in DEDICATED_NUMPAD_CATEGORIES
+
+
 # Physical KeyPad symbol names to 10-key grid positions (row, col)
 # IMPORTANT: NEVER include main-keyboard keys like "BackSpace" here so X11 grab
 # (when explicitly opted in) cannot hijack the main keyboard!
 NUMPAD_GRID_MAP = {
-    "KP_Divide":   (0, 0),  # Row 0, Col 0: / (記号)
+    "Num_Lock":    (0, 0),  # Row 0, Col 0: Num (モード切替)
+    "KP_Divide":   (0, 1),  # Row 0, Col 1: / (スラッシュ)
+    "KP_Multiply": (0, 2),  # Row 0, Col 2: * (アスタリスク)
+    "KP_Delete":   (0, 3),  # Row 0, Col 3: ⌫ (BackSpace)
+
     "KP_7":        (1, 0),  # Row 1, Col 0: 7 (あ / ア / abc / 7)
     "KP_Home":     (1, 0),  # NumLock OFF: 7
     "KP_8":        (1, 1),  # Row 1, Col 1: 8 (か / カ / def / 8)
     "KP_Up":       (1, 1),  # NumLock OFF: 8
     "KP_9":        (1, 2),  # Row 1, Col 2: 9 (さ / サ / ghi / 9)
     "KP_Prior":    (1, 2),  # NumLock OFF: 9
-    "KP_Subtract": (1, 3),  # Row 1, Col 3: - (空白)
+    "KP_Subtract": (1, 3),  # Row 1, Col 3: - (マイナス)
 
     "KP_4":        (2, 0),  # Row 2, Col 0: 4 (た / タ / jkl / 4)
     "KP_Left":     (2, 0),  # NumLock OFF: 4
@@ -60,6 +72,7 @@ NUMPAD_GRID_MAP = {
     "KP_Begin":    (2, 1),  # NumLock OFF: 5
     "KP_6":        (2, 2),  # Row 2, Col 2: 6 (は / ハ / pqrs / 6)
     "KP_Right":    (2, 2),  # NumLock OFF: 6
+    "KP_Add":      (2, 3),  # Row 2, Col 3: + (プラス)
 
     "KP_1":        (3, 0),  # Row 3, Col 0: 1 (ま / マ / tuv / 1)
     "KP_End":      (3, 0),  # NumLock OFF: 1
@@ -67,21 +80,22 @@ NUMPAD_GRID_MAP = {
     "KP_Down":     (3, 1),  # NumLock OFF: 2
     "KP_3":        (3, 2),  # Row 3, Col 2: 3 (ら / ラ / @._/ / 3)
     "KP_Next":     (3, 2),  # NumLock OFF: 3
-    "KP_Add":      (3, 3),  # Row 3, Col 3: + (次へ)
 
     "KP_0":        (4, 0),  # Row 4, Col 0: 0 (わ / ワ / ␣ / 0)
     "KP_Insert":   (4, 0),  # NumLock OFF: 0
-    "KP_Decimal":  (4, 1),  # Row 4, Col 1: . (、。 / .,?! / .)
-    "KP_Multiply": (4, 2),  # Row 4, Col 2: * (切替 / ゛゜小 / a/A)
-    "KP_Enter":    (4, 3),  # Row 4, Col 3: Enter (確定)
-
-    "KP_Delete":   (0, 3),  # Backspace (消去)
+    "KP_Decimal":  (4, 2),  # Row 4, Col 2: . (、。 / .,?! / .)
+    "KP_Enter":    (4, 3),  # Row 4, Col 3: Enter (確定 / Tab)
 }
 
 # Linux evdev keycode mapping to grid position (row, col)
 # Used ONLY when reading a dedicated bound evdev device (never affects main keyboard).
 EVDEV_CODE_MAP = {
-    98: (0, 0),   # KEY_KPSLASH (/)
+    69: (0, 0),   # KEY_NUMLOCK (モード切替)
+    98: (0, 1),   # KEY_KPSLASH (/)
+    55: (0, 2),   # KEY_KPASTERISK (*)
+    14: (0, 3),   # KEY_BACKSPACE (⌫)
+    111: (0, 3),  # KEY_DELETE (⌫)
+
     71: (1, 0),   # KEY_KP7 (7)
     72: (1, 1),   # KEY_KP8 (8)
     73: (1, 2),   # KEY_KP9 (9)
@@ -90,20 +104,16 @@ EVDEV_CODE_MAP = {
     75: (2, 0),   # KEY_KP4 (4)
     76: (2, 1),   # KEY_KP5 (5)
     77: (2, 2),   # KEY_KP6 (6)
+    78: (2, 3),   # KEY_KPPLUS (+)
 
     79: (3, 0),   # KEY_KP1 (1)
     80: (3, 1),   # KEY_KP2 (2)
     81: (3, 2),   # KEY_KP3 (3)
-    78: (3, 3),   # KEY_KPPLUS (+)
 
     82: (4, 0),   # KEY_KP0 (0)
-    83: (4, 1),   # KEY_KPDOT (.)
-    55: (4, 2),   # KEY_KPASTERISK (*)
+    83: (4, 2),   # KEY_KPDOT (.)
     96: (4, 3),   # KEY_KPENTER (Enter)
     28: (4, 3),   # KEY_ENTER
-
-    14: (0, 3),   # KEY_BACKSPACE
-    111: (0, 3),  # KEY_DELETE
 
     # Top-row digits (used by some DIY Arduino/QMK keypads & push-phone adapters)
     8: (1, 0),    # KEY_7
@@ -123,13 +133,15 @@ class NumpadListener:
     """外付け10キー / 自作キーパッド専用リスナー。
     通常キーボードとの競合を防ぐため、デフォルトでは専用デバイスの evdev のみを監視し、
     グローバル X11 グラブは明示的に allow_x11_grab=True が指定された場合のみ有効化する。
+    排他キャプチャ (EVIOCGRAB) は明示指定 (True/False) が無い場合、専用外付け10キー
+    (external_numpad / diy_keypad) では既定 ON、標準キーボードでは既定 OFF になる。
     """
 
     def __init__(
         self,
         callback: Callable[[int, int], None],
         device_path: Optional[str] = None,
-        exclusive_grab: bool = False,
+        exclusive_grab: Optional[bool] = None,
         allow_x11_grab: bool = False,
     ):
         self.callback = callback
@@ -143,7 +155,33 @@ class NumpadListener:
         self.grabbed_keycodes = {}
         self.evdev_fd: Optional[int] = None
         self.active_device_path: Optional[str] = None
+        self._active_exclusive_grab: bool = False
         self.status_message: str = "停止中"
+
+    def _resolve_device_category(self, target_path: str) -> Optional[str]:
+        """対象デバイスパスに対応するカテゴリを device_scanner 結果から取得する"""
+        try:
+            target_real = os.path.realpath(target_path)
+        except Exception:
+            target_real = target_path
+        try:
+            for dev in scan_devices():
+                if (
+                    dev.get("path") == target_path
+                    or dev.get("real_path") == target_path
+                    or dev.get("real_path") == target_real
+                ):
+                    return dev.get("category")
+        except Exception as e:
+            _log_numpad(f"Device category lookup failed: {e}")
+        return None
+
+    def _resolve_effective_exclusive_grab(self, target_path: str) -> bool:
+        """明示設定を優先し、未指定時は専用外付け10キー/自作キーパッドのみ既定 ON を返す"""
+        if self.exclusive_grab is not None:
+            return bool(self.exclusive_grab)
+        category = self._resolve_device_category(target_path)
+        return default_exclusive_grab_for_category(category)
 
     def _resolve_target_device(self) -> Optional[str]:
         """明示指定されたデバイス、または接続中の専用外付け10キー/自作キーパッドを自動検出する"""
@@ -152,7 +190,7 @@ class NumpadListener:
 
         try:
             for dev in scan_devices():
-                if dev.get("category") in ("external_numpad", "diy_keypad"):
+                if dev.get("category") in DEDICATED_NUMPAD_CATEGORIES:
                     return dev.get("path") or dev.get("real_path")
         except Exception as e:
             _log_numpad(f"Device auto-scan failed: {e}")
@@ -183,10 +221,16 @@ class NumpadListener:
         target = self._resolve_target_device()
         if target and os.path.exists(target):
             if os.access(target, os.R_OK):
+                effective_grab = self._resolve_effective_exclusive_grab(target)
                 self.active_device_path = target
-                self.status_message = f"evdev 接続中: {target}"
-                _log_numpad(f"Starting evdev numpad listener on {target} (exclusive={self.exclusive_grab})")
-                self.thread = threading.Thread(target=self._run_evdev, args=(target,), daemon=True)
+                self._active_exclusive_grab = effective_grab
+                self.status_message = f"evdev 接続中: {target} (exclusive={effective_grab})"
+                _log_numpad(f"Starting evdev numpad listener on {target} (exclusive={effective_grab})")
+                self.thread = threading.Thread(
+                    target=self._run_evdev,
+                    args=(target, effective_grab),
+                    daemon=True,
+                )
                 self.thread.start()
                 return
             self.status_message = (
@@ -211,7 +255,7 @@ class NumpadListener:
         self.active_device_path = None
         if self.evdev_fd is not None:
             try:
-                if self.exclusive_grab:
+                if self._active_exclusive_grab:
                     import fcntl
                     # EVIOCGRAB = 0x40044590 (release grab: arg 0)
                     fcntl.ioctl(self.evdev_fd, 0x40044590, 0)
@@ -219,6 +263,7 @@ class NumpadListener:
             except Exception:
                 pass
             self.evdev_fd = None
+        self._active_exclusive_grab = False
 
         if self.d and self.root:
             try:
@@ -235,8 +280,14 @@ class NumpadListener:
         else:
             self.callback(r_pos, c_pos)
 
-    def _run_evdev(self, target_path: str):
+    def _run_evdev(self, target_path: str, effective_grab: Optional[bool] = None):
         """Direct evdev reader for dedicated external numpad / DIY keypad (with optional EVIOCGRAB)"""
+        use_grab = (
+            self._resolve_effective_exclusive_grab(target_path)
+            if effective_grab is None
+            else bool(effective_grab)
+        )
+        self._active_exclusive_grab = use_grab
         try:
             real_path = os.path.realpath(target_path)
             self.evdev_fd = os.open(real_path, os.O_RDONLY | os.O_NONBLOCK)
@@ -250,7 +301,7 @@ class NumpadListener:
             return
 
         try:
-            if self.exclusive_grab:
+            if use_grab:
                 try:
                     import fcntl
                     # EVIOCGRAB = 0x40044590 (exclusive grab: arg 1)

@@ -24,12 +24,13 @@ KANA_FLICKS = {
     'な': {'center': 'な', 'left': 'に', 'up': 'ぬ', 'right': 'ね', 'down': 'の'},
     'は': {'center': 'は', 'left': 'ひ', 'up': 'ふ', 'right': 'へ', 'down': 'ほ'},
     'ま': {'center': 'ま', 'left': 'み', 'up': 'む', 'right': 'め', 'down': 'も'},
+    'や': {'center': 'や', 'left': '（', 'up': 'ゆ', 'right': '）', 'down': 'よ'},
     'ら': {'center': 'ら', 'left': 'り', 'up': 'る', 'right': 'れ', 'down': 'ろ'},
     'わ': {'center': 'わ', 'left': 'を', 'up': 'ん', 'right': 'ー', 'down': '〜'},
     '、。': {'center': '、', 'left': '。', 'up': '？', 'right': '！', 'down': '…'},
 }
 
-YA_ANDROID = {'center': 'や', 'left': '（', 'up': 'ゆ', 'right': '）', 'down': 'よ'}
+YA_ANDROID = KANA_FLICKS['や']
 YA_IPHONE  = {'center': 'や', 'left': '「', 'up': 'ゆ', 'right': '」', 'down': 'よ'}
 
 # 2. Katakana (カナ)
@@ -75,6 +76,7 @@ NUMBER_FLICKS = {
     '8': {'center': '8', 'left': 'T', 'up': 'U', 'right': 'V'},
     '9': {'center': '9', 'left': 'W', 'up': 'X', 'right': 'Y', 'down': 'Z'},
     '0': {'center': '0', 'left': '+', 'up': '-', 'right': '*', 'down': '/'},
+    '.': {'center': '.', 'left': ',', 'up': ':', 'right': ';', 'down': '.'},
 }
 
 
@@ -149,7 +151,7 @@ def get_layout(layout_name: str, mode: str = "kana"):
                  {"type": "action", "label": "確定", "num": "Ent", "action": "enter", "style": "enter-cell"}],
                 [{"type": "flick", "key": "0", "num": "0", "flick_data": NUMBER_FLICKS.get("0")},
                  {"type": "action", "label": "00", "num": "00", "action": "double_zero", "style": "action-cell"},
-                 {"type": "flick", "key": ".", "num": ".", "flick_data": {'center': '.', 'left': ',', 'up': ':', 'right': ';', 'down': '.'}},
+                 {"type": "flick", "key": ".", "num": ".", "flick_data": NUMBER_FLICKS.get(".")},
                  {"type": "action", "label": "Tab (右)", "num": "Tab", "action": "tab", "style": "action-cell"}],
             ]
 

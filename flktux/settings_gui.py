@@ -33,12 +33,14 @@ try:
     from .keymap import KEYMAP, BUTTON_ACTIONS
     from .device_scanner import scan_devices, KeypadSniffer, format_diagnostics
     from .help_content import HELP_TITLE, HELP_SUBTITLE, HELP_SECTIONS, render_section_pango
+    from .numpad_listener import default_exclusive_grab_for_category
 except (ImportError, ValueError):
     from flktux.tablet import TABLET, PROFILES, PRESSURE_CURVES
     from flktux.wacom import WACOM
     from flktux.keymap import KEYMAP, BUTTON_ACTIONS
     from flktux.device_scanner import scan_devices, KeypadSniffer, format_diagnostics
     from flktux.help_content import HELP_TITLE, HELP_SUBTITLE, HELP_SECTIONS, render_section_pango
+    from flktux.numpad_listener import default_exclusive_grab_for_category
 
 CONFIG_DIR = os.path.expanduser("~/.config/flktux")
 CONFIG_FILE = os.path.join(CONFIG_DIR, "config.json")
@@ -514,6 +516,8 @@ class SettingsDialog(Gtk.Window):
         d_box.set_border_width(8)
 
         row_sel = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        self._numpad_devices_by_path = {}
+        self._updating_numpad_ui = False
         self.numpad_combo = Gtk.ComboBoxText()
         self._populate_numpad_combo()
         row_sel.pack_start(self.numpad_combo, True, True, 0)
@@ -523,8 +527,10 @@ class SettingsDialog(Gtk.Window):
         row_sel.pack_start(btn_rescan, False, False, 0)
         d_box.pack_start(row_sel, False, False, 0)
 
-        self.exclusive_chk = Gtk.CheckButton(label="🔒 排他キャプチャ (EVIOCGRAB): 他アプリへのキー漏れを防止しFlickTux専用にする")
-        self.exclusive_chk.set_active(self.app_cfg.get("numpad_device", {}).get("exclusive_grab", False))
+        self.exclusive_chk = Gtk.CheckButton(
+            label="🔒 排他キャプチャ (EVIOCGRAB): 他アプリへのキー漏れを防止（外付け10キーは既定ON / 標準キーボードは既定OFF）"
+        )
+        self._sync_exclusive_checkbox_for_current(use_saved=True)
         self.exclusive_chk.connect("toggled", self._on_numpad_setting_changed)
         d_box.pack_start(self.exclusive_chk, False, False, 0)
 
@@ -609,31 +615,64 @@ class SettingsDialog(Gtk.Window):
         return box
 
     def _populate_numpad_combo(self):
-        self.numpad_combo.remove_all()
-        devs = scan_devices()
-        keypads = [
-            d for d in devs
-            if d.get("category") in ("external_numpad", "diy_keypad", "standard_keyboard")
-        ]
+        self._updating_numpad_ui = True
+        try:
+            self.numpad_combo.remove_all()
+            self._numpad_devices_by_path = {}
+            devs = scan_devices()
+            keypads = [
+                d for d in devs
+                if d.get("category") in ("external_numpad", "diy_keypad", "standard_keyboard")
+            ]
 
-        if not keypads:
-            self.numpad_combo.append("none", "⚠️ 外部10キー未検出 (下の診断ログで /dev/input 権限を確認してください)")
-            self.numpad_combo.set_active(0)
+            if not keypads:
+                self.numpad_combo.append("none", "⚠️ 外部10キー未検出 (下の診断ログで /dev/input 権限を確認してください)")
+                self.numpad_combo.set_active(0)
+                return
+
+            cur_saved = self.app_cfg.get("numpad_device", {}).get("device_path", "")
+            active_idx = 0
+            for idx, k in enumerate(keypads):
+                self._numpad_devices_by_path[k["path"]] = k
+                perm_badge = "[読取可]" if k.get("readable") else "[権限不足]"
+                label = f"{perm_badge} {k['name']} - {k.get('description', '')}"
+                self.numpad_combo.append(k["path"], label)
+                if cur_saved and (k["path"] == cur_saved or k.get("real_path") == cur_saved):
+                    active_idx = idx
+
+            self.numpad_combo.set_active(active_idx)
+        finally:
+            self._updating_numpad_ui = False
+
+    def _sync_exclusive_checkbox_for_current(self, use_saved: bool = False):
+        """選択中デバイスのカテゴリに応じて排他キャプチャ既定値を反映（保存済み明示値があれば尊重）"""
+        if not hasattr(self, "exclusive_chk"):
             return
+        dev_path = self.numpad_combo.get_active_id()
+        dev_info = self._numpad_devices_by_path.get(dev_path or "")
+        category = dev_info.get("category") if dev_info else None
+        np_cfg = self.app_cfg.get("numpad_device", {})
+        saved_path = np_cfg.get("device_path")
+        saved_excl = np_cfg.get("exclusive_grab")
 
-        cur_saved = self.app_cfg.get("numpad_device", {}).get("device_path", "")
-        active_idx = 0
-        for idx, k in enumerate(keypads):
-            perm_badge = "[読取可]" if k.get("readable") else "[権限不足]"
-            label = f"{perm_badge} {k['name']} - {k.get('description', '')}"
-            self.numpad_combo.append(k["path"], label)
-            if cur_saved and (k["path"] == cur_saved or k.get("real_path") == cur_saved):
-                active_idx = idx
+        if use_saved and saved_excl is not None and (
+            not dev_path
+            or dev_path == saved_path
+            or (dev_info and dev_info.get("real_path") == saved_path)
+        ):
+            target_val = bool(saved_excl)
+        else:
+            target_val = default_exclusive_grab_for_category(category)
 
-        self.numpad_combo.set_active(active_idx)
+        self._updating_numpad_ui = True
+        try:
+            self.exclusive_chk.set_active(target_val)
+        finally:
+            self._updating_numpad_ui = False
 
     def _on_rescan_numpad_clicked(self, widget):
         self._populate_numpad_combo()
+        self._sync_exclusive_checkbox_for_current(use_saved=True)
         self._refresh_numpad_diagnostics()
         self._start_sniffer_for_current()
 
@@ -657,6 +696,9 @@ class SettingsDialog(Gtk.Window):
             self.sniffer_status_lbl.set_text("📋 診断ログをクリップボードへコピーしました")
 
     def _on_numpad_combo_changed(self, combo):
+        if self._updating_numpad_ui:
+            return
+        self._sync_exclusive_checkbox_for_current(use_saved=False)
         self._start_sniffer_for_current()
 
     def _start_sniffer_for_current(self):
@@ -694,6 +736,8 @@ class SettingsDialog(Gtk.Window):
         return False
 
     def _on_numpad_setting_changed(self, chk):
+        if self._updating_numpad_ui:
+            return
         if "numpad_device" not in self.app_cfg:
             self.app_cfg["numpad_device"] = {}
         self.app_cfg["numpad_device"]["exclusive_grab"] = self.exclusive_chk.get_active()
