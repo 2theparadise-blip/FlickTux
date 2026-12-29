@@ -32,11 +32,13 @@ try:
     from .wacom import WACOM
     from .keymap import KEYMAP, BUTTON_ACTIONS
     from .device_scanner import scan_devices, KeypadSniffer, format_diagnostics
+    from .help_content import HELP_TITLE, HELP_SUBTITLE, HELP_SECTIONS, render_section_pango
 except (ImportError, ValueError):
     from flktux.tablet import TABLET, PROFILES, PRESSURE_CURVES
     from flktux.wacom import WACOM
     from flktux.keymap import KEYMAP, BUTTON_ACTIONS
     from flktux.device_scanner import scan_devices, KeypadSniffer, format_diagnostics
+    from flktux.help_content import HELP_TITLE, HELP_SUBTITLE, HELP_SECTIONS, render_section_pango
 
 CONFIG_DIR = os.path.expanduser("~/.config/flktux")
 CONFIG_FILE = os.path.join(CONFIG_DIR, "config.json")
@@ -152,6 +154,69 @@ class PressureTestCanvas(Gtk.DrawingArea):
         return False
 
 
+def build_help_scrolled_widget() -> Gtk.ScrolledWindow:
+    """flktux.help_content からヘルプ表示用 ScrolledWindow を生成（設定タブ・単独ウィンドウ共通）"""
+    scrolled = Gtk.ScrolledWindow()
+    scrolled.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
+    scrolled.set_border_width(10)
+
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+    scrolled.add(box)
+
+    banner = Gtk.Label()
+    banner.set_markup(
+        f"<span size='14000' weight='bold' color='#8ab4f8'>{GLib.markup_escape_text(HELP_TITLE)}</span>\n"
+        f"<span size='10000' color='#9aa0a6'>{GLib.markup_escape_text(HELP_SUBTITLE)}</span>"
+    )
+    banner.set_xalign(0.0)
+    box.pack_start(banner, False, False, 0)
+
+    for section in HELP_SECTIONS:
+        frame = Gtk.Frame(label=str(section["title"]))
+        inner = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        inner.set_border_width(10)
+
+        lbl = Gtk.Label()
+        lbl.set_markup(render_section_pango(section))
+        lbl.set_xalign(0.0)
+        lbl.set_line_wrap(True)
+        inner.pack_start(lbl, False, False, 0)
+
+        frame.add(inner)
+        box.pack_start(frame, False, False, 0)
+
+    return scrolled
+
+
+class HelpWindow(Gtk.Window):
+    """キーボード窓ヘッダー「?」から1クリックで開く独立ヘルプウィンドウ"""
+
+    def __init__(self, parent=None):
+        super().__init__(type=Gtk.WindowType.TOPLEVEL)
+        self.set_title("FlickTux - 使い方ヘルプ")
+        self.set_default_size(620, 620)
+        self.set_position(Gtk.WindowPosition.CENTER)
+        self.set_border_width(8)
+        if parent is not None:
+            self.set_transient_for(parent)
+        try:
+            self.set_icon_name("flicktux")
+        except Exception:
+            pass
+
+        vbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        self.add(vbox)
+
+        self.help_scrolled = build_help_scrolled_widget()
+        vbox.pack_start(self.help_scrolled, True, True, 0)
+
+        btn_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        btn_close = Gtk.Button(label="閉じる")
+        btn_close.connect("clicked", lambda *_: self.destroy())
+        btn_row.pack_end(btn_close, False, False, 0)
+        vbox.pack_start(btn_row, False, False, 0)
+
+
 class SettingsDialog(Gtk.Window):
     """FlickTux Multi-Device Settings Center"""
 
@@ -202,7 +267,9 @@ class SettingsDialog(Gtk.Window):
         if os.path.exists(CONFIG_FILE):
             try:
                 with open(CONFIG_FILE, "r", encoding="utf-8") as f:
-                    return json.load(f)
+                    data = json.load(f)
+                    if isinstance(data, dict):
+                        return data
             except Exception:
                 pass
         return {}
@@ -210,101 +277,25 @@ class SettingsDialog(Gtk.Window):
     def _save_app_config(self):
         os.makedirs(CONFIG_DIR, exist_ok=True)
         try:
+            merged = {}
+            if os.path.exists(CONFIG_FILE):
+                try:
+                    with open(CONFIG_FILE, "r", encoding="utf-8") as f:
+                        existing = json.load(f)
+                        if isinstance(existing, dict):
+                            merged = existing
+                except Exception:
+                    merged = {}
+            merged.update(self.app_cfg)
+            self.app_cfg = merged
             with open(CONFIG_FILE, "w", encoding="utf-8") as f:
-                json.dump(self.app_cfg, f, ensure_ascii=False, indent=2)
+                json.dump(merged, f, ensure_ascii=False, indent=2)
         except Exception:
             pass
 
     # ==================== Tab 1: 操作ヘルプ・使い方マニュアル ====================
     def _create_help_tab(self):
-        scrolled = Gtk.ScrolledWindow()
-        scrolled.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
-        scrolled.set_border_width(10)
-
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
-        scrolled.add(box)
-
-        # Title banner
-        banner = Gtk.Label()
-        banner.set_markup("<span size='14000' weight='bold' color='#8ab4f8'>📖 FlickTux 操作ヘルプ ＆ 使い方ガイド</span>\n"
-                          "<span size='10000' color='#9aa0a6'>ペンタブ・タッチ・テンキーに特化したLinux用仮想キーボード</span>")
-        banner.set_xalign(0.0)
-        box.pack_start(banner, False, False, 0)
-
-        # 1. 基本入力方法
-        f1 = Gtk.Frame(label="1. 基本的な文字入力")
-        b1 = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-        b1.set_border_width(10)
-        lbl1 = Gtk.Label()
-        lbl1.set_markup(
-            "<b>・フリック入力:</b> キーを押したまま上下左右にスライドして離すと、該当方向の文字が直接入力されます。\n"
-            "   （例: 「あ」を左へフリック ➔ 「い」、上へフリック ➔ 「う」）\n"
-            "<b>・ガラケー連打（トグル）入力:</b> 同じキーをタップするごとに「あ ➔ い ➔ う ➔ え ➔ お」と変化します。\n"
-            "<b>・文字確定:</b> 0.5秒待つか、別のキーや「確定」キーを押すと自動確定されます。\n"
-            "<b>・濁点・半濁点・小文字:</b> 「゛゜小」キーを押すと直前の文字が「か ➔ が」「つ ➔ っ」と変化します。"
-        )
-        lbl1.set_xalign(0.0)
-        lbl1.set_line_wrap(True)
-        b1.pack_start(lbl1, False, False, 0)
-        f1.add(b1)
-        box.pack_start(f1, False, False, 0)
-
-        # 2. 10キー配列と表計算（Calc / Excel）テクニック
-        f2 = Gtk.Frame(label="2. 10キー配列（標準19キー）と表計算ソフト（Calc / Excel）活用法")
-        b2 = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-        b2.set_border_width(10)
-        lbl2 = Gtk.Label()
-        lbl2.set_markup(
-            "<b>・モード切替（最上段左端のキー）:</b>\n"
-            "   タップするごとに <b>[かな] ➔ [英字] ➔ [数字] ➔ [移動]</b> が順に切り替わります。\n\n"
-            "<b>・表計算ソフト（Calc / Excel）でのデータ入力:</b>\n"
-            "   「数字」モードでは、テンキーの数値（0〜9, 00, .）に加えて <b>[Tab (右)]</b> と <b>[確定 (下)]</b> を完備。\n"
-            "   数字を入力 ➔ <b>Tab</b> で横のセルへ移動、<b>Enter</b> で下のセルへ移動。\n"
-            "   物理キーボードに触れることなく、テンキーだけで表計算データの連続入力が完結します。\n\n"
-            "<b>・移動・ナビゲーションモード (`nav`):</b>\n"
-            "   十字矢印キー（▲ ▼ ◀ ▶）で表の枠やカーソルを自由に移動できます。\n"
-            "   Tab、Shift+Tab、Home、End、PgUp、PgDn、元に戻す(Ctrl+Z)、やり直す(Ctrl+Y)もワンタッチ操作可能です。"
-        )
-        lbl2.set_xalign(0.0)
-        lbl2.set_line_wrap(True)
-        b2.pack_start(lbl2, False, False, 0)
-        f2.add(b2)
-        box.pack_start(f2, False, False, 0)
-
-        # 3. 表示・非表示とウィンドウ移動
-        f3 = Gtk.Frame(label="3. キーボードの呼び出し・非表示・画面移動")
-        b3 = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-        b3.set_border_width(10)
-        lbl3 = Gtk.Label()
-        lbl3.set_markup(
-            "<b>・3本指スワイプ:</b> タッチパネル上で3本指で上または下へスワイプするとキーボードが出現／隠れます。\n"
-            "<b>・F12 キー / CLI:</b> 端末で <tt>flktux toggle</tt> を実行するか、F12キーに割り当てて瞬時に切替可能。\n"
-            "<b>・ウィンドウの移動:</b> 最上部のヘッダーバー、またはキーボード外周の黒い縁枠（12px）をドラッグして好きな位置へ移動できます。"
-        )
-        lbl3.set_xalign(0.0)
-        lbl3.set_line_wrap(True)
-        b3.pack_start(lbl3, False, False, 0)
-        f3.add(b3)
-        box.pack_start(f3, False, False, 0)
-
-        # 4. トラブルシューティング
-        f4 = Gtk.Frame(label="4. よくある質問・トラブルシューティング")
-        b4 = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-        b4.set_border_width(10)
-        lbl4 = Gtk.Label()
-        lbl4.set_markup(
-            "<b>Q. キーを押しても文字が入らない・届かない</b>\n"
-            "A. 入力したい対象のアプリ（エディタ、Calc、ブラウザなど）を一度クリックしてカーソルを点滅させてから、FlickTux のキーを押してください。\n\n"
-            "<b>Q. 物理テンキーの入力が他のアプリに漏れてしまう</b>\n"
-            "A. 本設定画面の「外部10キー」タブでデバイスを選択し、[排他制御 (EVIOCGRAB)] を有効にしてください。"
-        )
-        lbl4.set_xalign(0.0)
-        lbl4.set_line_wrap(True)
-        b4.pack_start(lbl4, False, False, 0)
-        f4.add(b4)
-        box.pack_start(f4, False, False, 0)
-
-        return scrolled
+        return build_help_scrolled_widget()
 
     # ==================== Tab 2: キー配列・カスタム設定 ====================
     def _create_key_settings_tab(self):

@@ -24,9 +24,10 @@ Commands:
   toggle, -t, --toggle   Toggle floating keyboard (default)
   ui                     Launch floating keyboard UI directly
   settings               Open FlickTux & Wacom sensitivity settings GUI
+  help                   Show full FlickTux user guide & troubleshooting text
   diag, diagnostics      Show external 10-key, udev/input permission, and log diagnostics
   devices                List detected input devices (uses flktux-rs if installed, else Python scanner)
-  -h, --help             Show this help message
+  -h, --help             Show this command usage message
 
 Rust native subcommands (require ${RUST_BIN}):
   emit, dry, presets, devices, run, web
@@ -85,13 +86,14 @@ case "${CMD}" in
             exec python3 -m flktux.device_scanner "$@"
         fi
         ;;
-    -h|--help|help)
-        if has_rust_bin; then
-            exec "${RUST_BIN}" --help
-        else
-            usage
-            exit 0
-        fi
+    help)
+        shift
+        export PYTHONPATH="${PKG_ROOT}${PYTHONPATH:+:${PYTHONPATH}}"
+        exec python3 -m flktux.help_content "$@"
+        ;;
+    -h|--help)
+        usage
+        exit 0
         ;;
     *)
         # Pass all other subcommands (emit, dry, presets, devices, run, web) directly to Rust core
