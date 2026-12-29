@@ -27,6 +27,8 @@ try:
     from .engine import FlickDetector, ToggleTracker
     from .layouts import (
         get_layout,
+        LAYOUT_MENU_OPTIONS,
+        PHYSICAL_NUMPAD_LAYOUTS,
         KANA_FLICKS,
         KATAKANA_FLICKS,
         ALPHA_FLICKS,
@@ -43,6 +45,8 @@ except (ImportError, ValueError):
     from flktux.engine import FlickDetector, ToggleTracker
     from flktux.layouts import (
         get_layout,
+        LAYOUT_MENU_OPTIONS,
+        PHYSICAL_NUMPAD_LAYOUTS,
         KANA_FLICKS,
         KATAKANA_FLICKS,
         ALPHA_FLICKS,
@@ -790,14 +794,7 @@ class FlickTuxWindow(Gtk.Window):
         self.layout_combo.get_style_context().add_class("layout-combo")
         self.layout_combo.set_can_focus(False)
 
-        self.layout_options = [
-            ("Google", "Google"),
-            ("iPhone", "iPhone"),
-            ("Galaxy", "Galaxy"),
-            ("10キー", "10キー"),
-            ("プッシュボタン", "プッシュ"),
-            ("ガラケー", "ガラケー"),
-        ]
+        self.layout_options = list(LAYOUT_MENU_OPTIONS)
 
         custom_dir = os.path.expanduser("~/.config/flktux/custom")
         if os.path.isdir(custom_dir):
@@ -985,7 +982,7 @@ class FlickTuxWindow(Gtk.Window):
         self.connect("configure-event", self.on_configure)
         self.connect("destroy", self.on_window_destroy)
 
-        if self.current_layout_name in ("10キー", "プッシュボタン"):
+        if self.current_layout_name in PHYSICAL_NUMPAD_LAYOUTS:
             self.numpad_listener.start()
 
         # Background window auto-detector (every 2.5s)
@@ -1233,7 +1230,7 @@ class FlickTuxWindow(Gtk.Window):
             exclusive_grab=self.numpad_exclusive,
             allow_x11_grab=self.numpad_allow_x11_grab,
         )
-        if self.current_layout_name in ("10キー", "プッシュボタン"):
+        if self.current_layout_name in PHYSICAL_NUMPAD_LAYOUTS:
             self.numpad_listener.start()
 
     def save_layout(self, layout_name):
@@ -1332,7 +1329,7 @@ class FlickTuxWindow(Gtk.Window):
             self.save_layout(lid)
             self.rebuild_keys()
 
-            if lid in ("10キー", "プッシュボタン"):
+            if lid in PHYSICAL_NUMPAD_LAYOUTS:
                 self.numpad_listener.start()
             else:
                 self.numpad_listener.stop()
@@ -1345,7 +1342,7 @@ class FlickTuxWindow(Gtk.Window):
                 self.layout_combo.set_active_id(layout_name)
             self.rebuild_keys()
 
-            if layout_name in ("10キー", "プッシュボタン"):
+            if layout_name in PHYSICAL_NUMPAD_LAYOUTS:
                 self.numpad_listener.start()
             else:
                 self.numpad_listener.stop()

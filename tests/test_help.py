@@ -21,12 +21,41 @@ REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FLKTUX_BIN = os.path.join(REPO_ROOT, "bin", "flktux")
 
 
+from flktux.layouts import (
+    LAYOUT_MENU_OPTIONS,
+    PHYSICAL_NUMPAD_LAYOUTS,
+    get_layout,
+)
+
+
 class TestHelpContent(unittest.TestCase):
+    def test_layout_menu_order_labels_and_external_numpad_split(self):
+        self.assertEqual(
+            LAYOUT_MENU_OPTIONS,
+            [
+                ("Google", "Google"),
+                ("iPhone", "iPhone"),
+                ("Galaxy", "GALAXY"),
+                ("10キー", "10キー"),
+                ("プッシュボタン", "プッシュ"),
+                ("ガラケー", "ガラケー"),
+                ("外付け10キー", "外付け10キー"),
+            ],
+        )
+        self.assertIn("外付け10キー", PHYSICAL_NUMPAD_LAYOUTS)
+        self.assertIn("プッシュボタン", PHYSICAL_NUMPAD_LAYOUTS)
+        self.assertNotIn("10キー", PHYSICAL_NUMPAD_LAYOUTS)
+
+        for mode in ("kana", "katakana", "alpha", "number", "nav"):
+            self.assertEqual(get_layout("外付け10キー", mode), get_layout("10キー", mode))
+
     def test_context_hints_follow_layout_and_mode(self):
         self.assertIn("ああ", get_context_hint("Google", "kana"))
         self.assertIn("あ→い→う", get_context_hint("ガラケー", "kana"))
-        self.assertIn("外付け10キー", get_context_hint("10キー", "kana"))
+        self.assertIn("通常テンキー", get_context_hint("10キー", "kana"))
+        self.assertIn("物理テンキー連打", get_context_hint("外付け10キー", "kana"))
         self.assertIn("Tab", get_context_hint("10キー", "number"))
+        self.assertIn("Tab", get_context_hint("外付け10キー", "number"))
         self.assertIn("Enter", get_context_hint("Google", "number"))
         self.assertIn("矢印キー", get_context_hint("10キー", "nav"))
         self.assertIn("Shift+Tab", get_context_hint("Google", "nav"))

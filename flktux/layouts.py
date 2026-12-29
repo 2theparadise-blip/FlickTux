@@ -95,7 +95,7 @@ def get_layout(layout_name: str, mode: str = "kana"):
     }.get(mode, "あ")
 
     # -------------------------------------------------------------------------
-    if layout_name == "10キー":
+    if layout_name in ("10キー", "外付け10キー"):
         mode_btn_label = {
             "kana": "かな",
             "katakana": "カナ",
@@ -476,6 +476,20 @@ def get_layout(layout_name: str, mode: str = "kana"):
         ]
 
 
+# Canonical header / settings layout menu order: (internal_id, display_label)
+LAYOUT_MENU_OPTIONS = [
+    ("Google", "Google"),
+    ("iPhone", "iPhone"),
+    ("Galaxy", "GALAXY"),
+    ("10キー", "10キー"),
+    ("プッシュボタン", "プッシュ"),
+    ("ガラケー", "ガラケー"),
+    ("外付け10キー", "外付け10キー"),
+]
+
+# Layouts that automatically activate the physical 10-key hardware listener
+PHYSICAL_NUMPAD_LAYOUTS = ("外付け10キー", "プッシュボタン")
+
 # Base dictionary for backward compatibility
 LAYOUTS = {
     "Google": get_layout("Google", "kana"),
@@ -484,6 +498,7 @@ LAYOUTS = {
     "ガラケー": get_layout("ガラケー", "kana"),
     "10キー": get_layout("10キー", "kana"),
     "プッシュボタン": get_layout("プッシュボタン", "kana"),
+    "外付け10キー": get_layout("外付け10キー", "kana"),
 }
 
 
