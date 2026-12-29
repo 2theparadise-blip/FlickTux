@@ -10,6 +10,7 @@ Supports:
 
 import os
 import sys
+import time
 import threading
 import select
 import struct
@@ -20,8 +21,29 @@ try:
 except Exception:
     GLib = None
 
+try:
+    from .device_scanner import scan_devices
+except (ImportError, ValueError):
+    from flktux.device_scanner import scan_devices
+
+LOG_FILE = os.path.expanduser("~/.config/flktux/flktux.log")
+
+
+def _log_numpad(msg: str):
+    """Write numpad listener status/diagnostics to ~/.config/flktux/flktux.log and stderr."""
+    line = f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] [numpad] {msg}"
+    try:
+        os.makedirs(os.path.dirname(LOG_FILE), exist_ok=True)
+        with open(LOG_FILE, "a", encoding="utf-8") as f:
+            f.write(line + "\n")
+    except Exception:
+        pass
+    print(f"[flktux.numpad] {msg}", file=sys.stderr)
+
+
 # Physical KeyPad symbol names to 10-key grid positions (row, col)
-# Matches 7, 8, 9 / 4, 5, 6 / 1, 2, 3 / 0 (both NumLock ON and NumLock OFF)
+# IMPORTANT: NEVER include main-keyboard keys like "BackSpace" here so X11 grab
+# (when explicitly opted in) cannot hijack the main keyboard!
 NUMPAD_GRID_MAP = {
     "KP_Divide":   (0, 0),  # Row 0, Col 0: / (記号)
     "KP_7":        (1, 0),  # Row 1, Col 0: 7 (あ / ア / abc / 7)
@@ -38,7 +60,6 @@ NUMPAD_GRID_MAP = {
     "KP_Begin":    (2, 1),  # NumLock OFF: 5
     "KP_6":        (2, 2),  # Row 2, Col 2: 6 (は / ハ / pqrs / 6)
     "KP_Right":    (2, 2),  # NumLock OFF: 6
-    # Row 2, Col 3: 変換
 
     "KP_1":        (3, 0),  # Row 3, Col 0: 1 (ま / マ / tuv / 1)
     "KP_End":      (3, 0),  # NumLock OFF: 1
@@ -55,10 +76,10 @@ NUMPAD_GRID_MAP = {
     "KP_Enter":    (4, 3),  # Row 4, Col 3: Enter (確定)
 
     "KP_Delete":   (0, 3),  # Backspace (消去)
-    "BackSpace":   (0, 3),
 }
 
 # Linux evdev keycode mapping to grid position (row, col)
+# Used ONLY when reading a dedicated bound evdev device (never affects main keyboard).
 EVDEV_CODE_MAP = {
     98: (0, 0),   # KEY_KPSLASH (/)
     71: (1, 0),   # KEY_KP7 (7)
@@ -83,36 +104,75 @@ EVDEV_CODE_MAP = {
 
     14: (0, 3),   # KEY_BACKSPACE
     111: (0, 3),  # KEY_DELETE
+
+    # Top-row digits (used by some DIY Arduino/QMK keypads & push-phone adapters)
+    8: (1, 0),    # KEY_7
+    9: (1, 1),    # KEY_8
+    10: (1, 2),   # KEY_9
+    5: (2, 0),    # KEY_4
+    6: (2, 1),    # KEY_5
+    7: (2, 2),    # KEY_6
+    2: (3, 0),    # KEY_1
+    3: (3, 1),    # KEY_2
+    4: (3, 2),    # KEY_3
+    11: (4, 0),   # KEY_0
 }
 
 
 class NumpadListener:
-    """物理テンキー / 自作 Arduino テンキーの入力を検知し、
-    フォーカスに関わらず FlickTux のガラケー打ちトグルを実行"""
+    """外付け10キー / 自作キーパッド専用リスナー。
+    通常キーボードとの競合を防ぐため、デフォルトでは専用デバイスの evdev のみを監視し、
+    グローバル X11 グラブは明示的に allow_x11_grab=True が指定された場合のみ有効化する。
+    """
 
-    def __init__(self, callback: Callable[[int, int], None], device_path: Optional[str] = None, exclusive_grab: bool = False):
+    def __init__(
+        self,
+        callback: Callable[[int, int], None],
+        device_path: Optional[str] = None,
+        exclusive_grab: bool = False,
+        allow_x11_grab: bool = False,
+    ):
         self.callback = callback
         self.device_path = device_path
         self.exclusive_grab = exclusive_grab
+        self.allow_x11_grab = allow_x11_grab
         self.running = False
         self.thread: Optional[threading.Thread] = None
         self.d = None
         self.root = None
         self.grabbed_keycodes = {}
         self.evdev_fd: Optional[int] = None
+        self.active_device_path: Optional[str] = None
+        self.status_message: str = "停止中"
+
+    def _resolve_target_device(self) -> Optional[str]:
+        """明示指定されたデバイス、または接続中の専用外付け10キー/自作キーパッドを自動検出する"""
+        if self.device_path and self.device_path != "none":
+            return self.device_path
+
+        try:
+            for dev in scan_devices():
+                if dev.get("category") in ("external_numpad", "diy_keypad"):
+                    return dev.get("path") or dev.get("real_path")
+        except Exception as e:
+            _log_numpad(f"Device auto-scan failed: {e}")
+        return None
 
     def _start_x11_fallback(self):
-        """Start global X11 grab listener as fallback."""
+        """Opt-in global X11 keypad grab (only when allow_x11_grab=True)."""
         try:
             from Xlib import X, display, XK
             self.X = X
             self.display = display
             self.XK = XK
+            self.status_message = "X11グローバルテンキー監視中 (opt-in)"
+            _log_numpad("Starting opt-in X11 global keypad grab (KP_* only; BackSpace excluded).")
             self.thread = threading.Thread(target=self._run_x11, daemon=True)
             self.thread.start()
             return True
         except ImportError:
-            print("[flktux.numpad] python3-xlib not installed; physical numpad listener disabled.", file=sys.stderr)
+            self.status_message = "python3-xlib 未導入のため X11 監視無効"
+            _log_numpad("python3-xlib not installed; X11 keypad listener disabled.")
             return False
 
     def start(self):
@@ -120,22 +180,35 @@ class NumpadListener:
             return
         self.running = True
 
-        # Check if direct device path is specified, exists, and is readable
-        if self.device_path and self.device_path != "none" and os.path.exists(self.device_path):
-            if os.access(self.device_path, os.R_OK):
-                self.thread = threading.Thread(target=self._run_evdev, daemon=True)
+        target = self._resolve_target_device()
+        if target and os.path.exists(target):
+            if os.access(target, os.R_OK):
+                self.active_device_path = target
+                self.status_message = f"evdev 接続中: {target}"
+                _log_numpad(f"Starting evdev numpad listener on {target} (exclusive={self.exclusive_grab})")
+                self.thread = threading.Thread(target=self._run_evdev, args=(target,), daemon=True)
                 self.thread.start()
                 return
-            print(
-                f"[flktux.numpad] Cannot read {self.device_path} (check 'input' group / setup_udev.sh); "
-                f"falling back to X11 numpad grab.",
-                file=sys.stderr,
+            self.status_message = (
+                f"権限不足: {target} を読み取れません (install.sh / setup_udev.sh 実行後に再ログインが必要)"
             )
+            _log_numpad(self.status_message)
+        elif target:
+            self.status_message = f"デバイス未接続: {target}"
+            _log_numpad(self.status_message)
+        else:
+            self.status_message = "外付け10キー未設定（flktux-settings の「外部10キー」タブでデバイスを選択してください）"
+            _log_numpad("No dedicated external numpad detected or bound; leaving main keyboard untouched.")
 
-        self._start_x11_fallback()
+        # NEVER silently grab global X11 keys (conflicts with main keyboard) unless explicitly opted in
+        if self.allow_x11_grab:
+            self._start_x11_fallback()
+        else:
+            self.running = False
 
     def stop(self):
         self.running = False
+        self.active_device_path = None
         if self.evdev_fd is not None:
             try:
                 if self.exclusive_grab:
@@ -154,6 +227,7 @@ class NumpadListener:
                 self.d.sync()
             except Exception:
                 pass
+        self.status_message = "停止中"
 
     def _dispatch(self, r_pos: int, c_pos: int):
         if GLib is not None:
@@ -161,19 +235,18 @@ class NumpadListener:
         else:
             self.callback(r_pos, c_pos)
 
-    def _run_evdev(self):
-        """Direct evdev reader for specific DIY device (with optional EVIOCGRAB)"""
+    def _run_evdev(self, target_path: str):
+        """Direct evdev reader for dedicated external numpad / DIY keypad (with optional EVIOCGRAB)"""
         try:
-            real_path = os.path.realpath(self.device_path)
+            real_path = os.path.realpath(target_path)
             self.evdev_fd = os.open(real_path, os.O_RDONLY | os.O_NONBLOCK)
         except OSError as e:
-            if self.running:
-                print(
-                    f"[flktux.numpad] Failed to open {self.device_path} ({e}); "
-                    f"falling back to X11 numpad grab.",
-                    file=sys.stderr,
-                )
+            self.status_message = f"evdev オープン失敗 ({target_path}): {e}"
+            _log_numpad(self.status_message)
+            if self.running and self.allow_x11_grab:
                 self._start_x11_fallback()
+            else:
+                self.running = False
             return
 
         try:
@@ -182,9 +255,12 @@ class NumpadListener:
                     import fcntl
                     # EVIOCGRAB = 0x40044590 (exclusive grab: arg 1)
                     fcntl.ioctl(self.evdev_fd, 0x40044590, 1)
-                    print(f"[flktux.numpad] Exclusive grab enabled on {real_path}")
+                    _log_numpad(f"Exclusive EVIOCGRAB enabled on {real_path}")
                 except Exception as e:
-                    print(f"[flktux.numpad] Warning: Could not enable EVIOCGRAB: {e}", file=sys.stderr)
+                    _log_numpad(f"Warning: Could not enable EVIOCGRAB on {real_path}: {e}")
+
+            self.status_message = f"evdev 監視中: {os.path.basename(target_path)} ({real_path})"
+            _log_numpad(f"Listening on {real_path}")
 
             # Linux input_event structure
             EVENT_FORMAT = "llHHI"
@@ -204,10 +280,11 @@ class NumpadListener:
                                     self._dispatch(r_pos, c_pos)
         except Exception as e:
             if self.running:
-                print(f"[flktux.numpad] Evdev listener error: {e}", file=sys.stderr)
+                self.status_message = f"evdev 監視エラー: {e}"
+                _log_numpad(self.status_message)
 
     def _run_x11(self):
-        """X11 Grab fallback for generic desktop keyboards"""
+        """Opt-in X11 Grab fallback for KP_* keys only (never grabs main BackSpace/letters)."""
         try:
             self.d = self.display.Display()
             # Suppress noisy BadAccess X protocol errors
@@ -242,4 +319,5 @@ class NumpadListener:
                             break
         except Exception as e:
             if self.running:
-                print(f"[flktux.numpad] X11 listener stopped: {e}", file=sys.stderr)
+                self.status_message = f"X11 監視停止: {e}"
+                _log_numpad(self.status_message)

@@ -24,6 +24,8 @@ Commands:
   toggle, -t, --toggle   Toggle floating keyboard (default)
   ui                     Launch floating keyboard UI directly
   settings               Open FlickTux & Wacom sensitivity settings GUI
+  diag, diagnostics      Show external 10-key, udev/input permission, and log diagnostics
+  devices                List detected input devices (uses flktux-rs if installed, else Python scanner)
   -h, --help             Show this help message
 
 Rust native subcommands (require ${RUST_BIN}):
@@ -68,6 +70,20 @@ case "${CMD}" in
     settings)
         shift
         exec "${SCRIPT_DIR}/flktux-settings" "$@"
+        ;;
+    diag|diagnostics)
+        shift
+        export PYTHONPATH="${PKG_ROOT}${PYTHONPATH:+:${PYTHONPATH}}"
+        exec python3 -m flktux.device_scanner "$@"
+        ;;
+    devices)
+        if has_rust_bin; then
+            exec "${RUST_BIN}" "$@"
+        else
+            shift
+            export PYTHONPATH="${PKG_ROOT}${PYTHONPATH:+:${PYTHONPATH}}"
+            exec python3 -m flktux.device_scanner "$@"
+        fi
         ;;
     -h|--help|help)
         if has_rust_bin; then
