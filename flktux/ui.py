@@ -37,6 +37,7 @@ try:
     from .numpad_listener import NumpadListener
     from .codepredict import CodePredictor, detect_active_window_mode
     from .handwriting import HandwritingPadWidget
+    from .help_content import FIRST_RUN_HINT, get_context_hint
 except (ImportError, ValueError):
     from flktux.xdo import XDO
     from flktux.engine import FlickDetector, ToggleTracker
@@ -52,6 +53,7 @@ except (ImportError, ValueError):
     from flktux.numpad_listener import NumpadListener
     from flktux.codepredict import CodePredictor, detect_active_window_mode
     from flktux.handwriting import HandwritingPadWidget
+    from flktux.help_content import FIRST_RUN_HINT, get_context_hint
 
 try:
     from Xlib import X, display as xdisplay
@@ -66,7 +68,7 @@ DEFAULT_TOGGLE_TIMEOUT_MS = 500  # 0.5s auto-commit
 EDGE_MOVE_MARGIN = 12  # Outer edge margin width for window drag (12px per spec 3.3)
 
 CSS_STYLE = b"""
-window {
+.flicktux-main-window, .flick-cluster-popup {
     background-color: transparent;
 }
 .edge-frame {
@@ -151,6 +153,57 @@ window {
 }
 .close-btn:hover {
     color: #f28b82;
+}
+.help-btn {
+    background-image: none;
+    background-color: #35373a;
+    color: #8ab4f8;
+    border: 1px solid #5f6368;
+    border-radius: 6px;
+    font-size: 11px;
+    font-weight: bold;
+    padding: 0 6px;
+}
+.help-btn:hover {
+    background-image: none;
+    background-color: #8ab4f8;
+    color: #202124;
+}
+
+/* ================= Context & First-Run Hint Bars ================= */
+.hint-bar {
+    background-color: #1b1c1f;
+    border-top: 1px solid #3c4043;
+    border-radius: 6px;
+    padding: 2px 6px;
+    margin: 2px 4px 2px 4px;
+}
+.hint-text {
+    color: #9aa0a6;
+    font-size: 10px;
+}
+.first-run-hint-bar {
+    background-color: #1e2a3a;
+    border: 1px solid #4e73a8;
+    border-radius: 7px;
+    padding: 4px 7px;
+    margin: 2px 4px 2px 4px;
+}
+.first-run-hint-text {
+    color: #d2e3fc;
+    font-size: 10px;
+}
+.hint-close-btn {
+    background: transparent;
+    border: none;
+    color: #9aa0a6;
+    font-size: 10px;
+    padding: 0 3px;
+    min-width: 16px;
+    min-height: 16px;
+}
+.hint-close-btn:hover {
+    color: #ffffff;
 }
 
 /* ================= Prediction Strip ================= */
@@ -625,6 +678,7 @@ class FlickTuxWindow(Gtk.Window):
         self.set_type_hint(Gdk.WindowTypeHint.UTILITY)
         self.set_resizable(False)
         self.set_app_paintable(True)
+        self.get_style_context().add_class("flicktux-main-window")
         self.set_support_multidevice(True)  # CRITICAL: Stylus pen & Multitouch support
 
         # Window icon (theme name first, then file fallbacks)
@@ -653,6 +707,9 @@ class FlickTuxWindow(Gtk.Window):
         self.numpad_dev_path = None
         self.numpad_exclusive = False
         self.numpad_allow_x11_grab = False
+        self.show_hints = True
+        self.first_run_hint_shown = False
+        self._help_window = None
         self.load_saved_config()
 
         self.last_char = ""
@@ -769,25 +826,33 @@ class FlickTuxWindow(Gtk.Window):
 
         header.pack_start(Gtk.Label(label=""), True, True, 0)  # Spacer
 
+        # Close button (rightmost)
+        close_btn = Gtk.Button(label="✕")
+        close_btn.get_style_context().add_class("close-btn")
+        close_btn.set_tooltip_text("FlickTux を閉じる")
+        close_btn.connect("clicked", self.on_close_clicked)
+        header.pack_end(close_btn, False, False, 1)
+
+        # Quick Help button ('?')
+        self.help_btn = Gtk.Button(label="?")
+        self.help_btn.get_style_context().add_class("help-btn")
+        self.help_btn.set_tooltip_text("使い方ヘルプを開く")
+        self.help_btn.connect("clicked", self.on_open_help)
+        header.pack_end(self.help_btn, False, False, 1)
+
+        # Settings button
+        settings_btn = Gtk.Button(label="設定")
+        settings_btn.get_style_context().add_class("icon-btn")
+        settings_btn.set_tooltip_text("ペンタブ感度・外付け10キー設定を開く")
+        settings_btn.connect("clicked", self.on_open_settings)
+        header.pack_end(settings_btn, False, False, 1)
+
         # Handwriting / Keyboard Toggle Button (Plain text)
         self.handwriting_btn = Gtk.Button(label="手書き")
         self.handwriting_btn.get_style_context().add_class("toggle-mode-btn")
         self.handwriting_btn.set_tooltip_text("手書きパッドとキーボードを切り替え")
         self.handwriting_btn.connect("clicked", self.on_toggle_handwriting_mode)
         header.pack_end(self.handwriting_btn, False, False, 1)
-
-        # Settings button
-        settings_btn = Gtk.Button(label="設定")
-        settings_btn.get_style_context().add_class("icon-btn")
-        settings_btn.set_tooltip_text("ペンタブ感度・筆圧設定を開く")
-        settings_btn.connect("clicked", self.on_open_settings)
-        header.pack_end(settings_btn, False, False, 1)
-
-        # Close button
-        close_btn = Gtk.Button(label="✕")
-        close_btn.get_style_context().add_class("close-btn")
-        close_btn.connect("clicked", self.on_close_clicked)
-        header.pack_end(close_btn, False, False, 1)
 
         main_box.pack_start(header_eb, False, False, 0)
 
@@ -855,6 +920,43 @@ class FlickTuxWindow(Gtk.Window):
         self.handwriting_pad.set_no_show_all(True)
         self.body_container.pack_start(self.handwriting_pad, True, True, 0)
 
+        # ==================== 5. First-Run Onboarding Hint & Context Hint Bar ====================
+        self.first_run_hint_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+        self.first_run_hint_bar.get_style_context().add_class("first-run-hint-bar")
+        self.first_run_hint_bar.set_no_show_all(True)
+
+        self.first_run_hint_label = Gtk.Label(label=FIRST_RUN_HINT)
+        self.first_run_hint_label.set_line_wrap(True)
+        self.first_run_hint_label.set_xalign(0.0)
+        self.first_run_hint_label.set_max_width_chars(44)
+        self.first_run_hint_label.get_style_context().add_class("first-run-hint-text")
+        self.first_run_hint_bar.pack_start(self.first_run_hint_label, True, True, 0)
+
+        self.first_run_close_btn = Gtk.Button(label="✕")
+        self.first_run_close_btn.get_style_context().add_class("hint-close-btn")
+        self.first_run_close_btn.set_valign(Gtk.Align.START)
+        self.first_run_close_btn.set_tooltip_text("初回案内を閉じる")
+        self.first_run_close_btn.connect("clicked", self.on_dismiss_first_run_hint)
+        self.first_run_hint_bar.pack_end(self.first_run_close_btn, False, False, 0)
+        main_box.pack_start(self.first_run_hint_bar, False, False, 0)
+
+        self.hint_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+        self.hint_bar.get_style_context().add_class("hint-bar")
+        self.hint_bar.set_no_show_all(True)
+
+        self.hint_label = Gtk.Label()
+        self.hint_label.set_xalign(0.0)
+        self.hint_label.set_ellipsize(Pango.EllipsizeMode.END)
+        self.hint_label.get_style_context().add_class("hint-text")
+        self.hint_bar.pack_start(self.hint_label, True, True, 0)
+
+        self.hint_close_btn = Gtk.Button(label="✕")
+        self.hint_close_btn.get_style_context().add_class("hint-close-btn")
+        self.hint_close_btn.set_tooltip_text("ヒントを非表示にする")
+        self.hint_close_btn.connect("clicked", self.on_dismiss_context_hint)
+        self.hint_bar.pack_end(self.hint_close_btn, False, False, 0)
+        main_box.pack_start(self.hint_bar, False, False, 0)
+
         # 4C. Independent Top-Level Flick Cluster Popup (never clipped by FlickTuxWindow bounds)
         self.cluster_popup = FlickClusterPopup(parent=self, on_char_selected=self.on_cluster_char_selected)
         self.cluster_widget = self.cluster_popup.cluster
@@ -868,6 +970,7 @@ class FlickTuxWindow(Gtk.Window):
             Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
         )
 
+        self._sync_hint_bars_visibility()
         self.rebuild_keys()
         self.update_display_bar()
         self.update_prediction_strip("")
@@ -899,6 +1002,12 @@ class FlickTuxWindow(Gtk.Window):
             self.cluster_popup.destroy()
         except Exception:
             pass
+        if self._help_window is not None:
+            try:
+                self._help_window.destroy()
+            except Exception:
+                pass
+            self._help_window = None
 
     def _auto_detect_window_mode(self):
         """アクティブウィンドウに応じてコマンド/言語モードを自動追従"""
@@ -1041,14 +1150,36 @@ class FlickTuxWindow(Gtk.Window):
         self.save_layout(self.current_layout_name)
         return False
 
+    def _compute_window_size(self):
+        rows = len(self.current_matrix) if self.current_matrix else 4
+        cols = len(self.current_matrix[0]) if self.current_matrix else 5
+        target_w = max(260, cols * 70 + 15)
+        extra_h = 0
+        if getattr(self, "show_hints", True):
+            extra_h += 24
+        if not getattr(self, "first_run_hint_shown", False):
+            extra_h += 56
+        target_h = max(270, rows * 64 + 35) + extra_h
+        return (target_w, target_h)
+
+    def _update_window_size(self):
+        target_w, target_h = self._compute_window_size()
+        self.set_size_request(target_w, target_h)
+        self.resize(target_w, target_h)
+
     def position_at_bottom_right(self):
         try:
             display = Gdk.Display.get_default()
             if display:
                 monitor = display.get_primary_monitor() or (display.get_monitor(0) if display.get_n_monitors() > 0 else None)
                 if monitor:
-                    geom = monitor.get_geometry()
-                    self.move(max(10, geom.x + geom.width - 380), max(10, geom.y + geom.height - 310))
+                    area = monitor.get_workarea()
+                    if area.width <= 0 or area.height <= 0:
+                        area = monitor.get_geometry()
+                    target_w, target_h = self._compute_window_size()
+                    pos_x = max(area.x + 10, area.x + area.width - target_w - 16)
+                    pos_y = max(area.y + 10, area.y + area.height - target_h - 16)
+                    self.move(pos_x, pos_y)
                     return
         except Exception:
             pass
@@ -1056,6 +1187,8 @@ class FlickTuxWindow(Gtk.Window):
 
     def load_saved_config(self):
         self.saved_pos = None
+        self.show_hints = True
+        self.first_run_hint_shown = False
         try:
             if os.path.exists(CONFIG_FILE):
                 with open(CONFIG_FILE, 'r', encoding='utf-8') as f:
@@ -1063,6 +1196,8 @@ class FlickTuxWindow(Gtk.Window):
                     self.current_layout_name = data.get("layout", "Google")
                     self.input_mode = data.get("mode", "kana")
                     self.toggle_timeout_ms = int(data.get("toggle_timeout_ms", DEFAULT_TOGGLE_TIMEOUT_MS))
+                    self.show_hints = bool(data.get("show_hints", True))
+                    self.first_run_hint_shown = bool(data.get("first_run_hint_shown", False))
                     np_cfg = data.get("numpad_device", {})
                     self.numpad_dev_path = np_cfg.get("device_path")
                     self.numpad_exclusive = bool(np_cfg.get("exclusive_grab", False))
@@ -1116,6 +1251,8 @@ class FlickTuxWindow(Gtk.Window):
             cfg["layout"] = layout_name
             cfg["mode"] = self.input_mode
             cfg["toggle_timeout_ms"] = self.toggle_timeout_ms
+            cfg["show_hints"] = self.show_hints
+            cfg["first_run_hint_shown"] = self.first_run_hint_shown
             if self.saved_pos:
                 cfg["window_x"], cfg["window_y"] = self.saved_pos
             with open(CONFIG_FILE, 'w', encoding='utf-8') as f:
@@ -1123,12 +1260,60 @@ class FlickTuxWindow(Gtk.Window):
         except Exception as e:
             print(f"[flktux] Error saving config: {e}", file=sys.stderr)
 
+    def _sync_hint_bars_visibility(self):
+        if hasattr(self, "first_run_hint_bar"):
+            if not self.first_run_hint_shown:
+                self.first_run_hint_label.show()
+                self.first_run_close_btn.show()
+                self.first_run_hint_bar.show()
+            else:
+                self.first_run_hint_bar.hide()
+
+        if hasattr(self, "hint_bar"):
+            if self.show_hints:
+                self.hint_label.show()
+                self.hint_close_btn.show()
+                self.hint_bar.show()
+            else:
+                self.hint_bar.hide()
+
+    def update_hint_bar(self):
+        if not hasattr(self, "hint_label"):
+            return
+        hint_text = get_context_hint(self.current_layout_name, self.input_mode)
+        self.hint_label.set_text(hint_text)
+        self.hint_label.set_tooltip_text(hint_text)
+        self._sync_hint_bars_visibility()
+
+    def on_dismiss_context_hint(self, widget):
+        self.show_hints = False
+        self._sync_hint_bars_visibility()
+        self._update_window_size()
+        self.save_layout(self.current_layout_name)
+
+    def on_dismiss_first_run_hint(self, widget):
+        self.first_run_hint_shown = True
+        self._sync_hint_bars_visibility()
+        self._update_window_size()
+        self.save_layout(self.current_layout_name)
+
     def on_header_press(self, widget, event):
         if event.button == 1:
             self.cluster_popup.hide_popup()
             self.begin_move_drag(event.button, int(event.x_root), int(event.y_root), event.time)
             return True
         return False
+
+    def on_open_help(self, widget):
+        self.cluster_popup.hide_popup()
+        if self._help_window is not None and self._help_window.get_visible():
+            self._help_window.present()
+            return
+        from .settings_gui import HelpWindow
+        win = HelpWindow(parent=self)
+        win.connect("destroy", lambda *_: setattr(self, "_help_window", None))
+        self._help_window = win
+        win.show_all()
 
     def on_open_settings(self, widget):
         from .settings_gui import SettingsDialog
@@ -1190,13 +1375,8 @@ class FlickTuxWindow(Gtk.Window):
                 widget = self.create_cell_widget(cell_info)
                 self.grid.attach(widget, c, r, 1, 1)
 
-        # Adjust window size dynamically based on matrix rows and cols
-        rows = len(self.current_matrix)
-        cols = len(self.current_matrix[0]) if rows > 0 else 5
-        target_w = max(240, cols * 70 + 15)
-        target_h = max(270, rows * 64 + 35)
-        self.set_size_request(target_w, target_h)
-        self.resize(target_w, target_h)
+        self.update_hint_bar()
+        self._update_window_size()
         self.grid.show_all()
 
     def snap_pointer_to_cell_center(self, widget, event):
